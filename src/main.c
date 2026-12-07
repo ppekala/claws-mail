@@ -229,6 +229,8 @@ static gint lock_socket_remove		(void);
 static void lock_socket_input_cb	(gpointer	   data,
 					 gint		   source,
 					 GIOCondition      condition);
+static const gchar *lock_socket_cmd_arg	(const gchar	  *buf,
+					 const gchar	  *cmd);
 
 static void open_compose_new		(const gchar	*address,
 					 GList		*attach_files);
@@ -1863,6 +1865,7 @@ static void parse_cmd_opt(int argc, char *argv[])
 				if (p && *p != '\0' && *p != '-') {
 					cmd.subscribe = TRUE;
 					cmd.subscribe_uri = p;
+					i++;
 				} else {
                     parse_cmd_opt_error(_("Missing or empty uri argument for option %s"), argv[i]);
 				}
@@ -2445,7 +2448,8 @@ static gint prohibit_duplicate_launch(int *argc, char ***argv)
 
 		CM_FD_WRITE("connection_status\n");
 		for (;;) {
-			fd_gets(sock, buf, sizeof(buf) - 1);
+			if (fd_gets(sock, buf, sizeof(buf) - 1) <= 0)
+				break;
 			buf[sizeof(buf) - 1] = '\0';
 			if (!STRNCMP(buf, ".\n")) break;
 			if (claws_fputs(buf, stdout) == EOF) {
@@ -2474,7 +2478,8 @@ static gint prohibit_duplicate_launch(int *argc, char ***argv)
  		}
  		CM_FD_WRITE_ALL(".\n");
  		for (;;) {
- 			fd_gets(sock, buf, sizeof(buf) - 1);
+ 			if (fd_gets(sock, buf, sizeof(buf) - 1) <= 0)
+ 				break;
 			buf[sizeof(buf) - 1] = '\0';
  			if (!STRNCMP(buf, ".\n")) break;
 			if (claws_fputs(buf, stdout) == EOF) {
@@ -2488,7 +2493,8 @@ static gint prohibit_duplicate_launch(int *argc, char ***argv)
 		gchar buf[BUFSIZ];
 		CM_FD_WRITE("statistics\n");
  		for (;;) {
- 			fd_gets(sock, buf, sizeof(buf) - 1);
+ 			if (fd_gets(sock, buf, sizeof(buf) - 1) <= 0)
+ 				break;
 			buf[sizeof(buf) - 1] = '\0';
  			if (!STRNCMP(buf, ".\n")) break;
 			if (claws_fputs(buf, stdout) == EOF) {
@@ -2515,7 +2521,8 @@ static gint prohibit_duplicate_launch(int *argc, char ***argv)
 		CM_FD_WRITE_ALL(str);
 		g_free(str);
 		for (;;) {
-			fd_gets(sock, buf, sizeof(buf) - 1);
+			if (fd_gets(sock, buf, sizeof(buf) - 1) <= 0)
+				break;
 			buf[sizeof(buf) - 1] = '\0';
 			if (!STRNCMP(buf, ".\n")) break;
 			if (claws_fputs(buf, stdout) == EOF) {
@@ -2528,7 +2535,15 @@ static gint prohibit_duplicate_launch(int *argc, char ***argv)
 		gchar buf[BUFSIZ];
 		CM_FD_WRITE_ALL("get_display\n");
 		memset(buf, 0, sizeof(buf));
-		fd_gets(sock, buf, sizeof(buf) - 1);
+		/* The display name comes without a newline, then the other
+		 * instance closes the connection: fd_gets() fails at that point
+		 * with the name already in buf. Only an empty buf means that
+		 * no answer came. */
+		if (fd_gets(sock, buf, sizeof(buf) - 1) < 0 && buf[0] == '\0') {
+			g_print("Claws Mail is already running, but did not answer.\n");
+			fd_close(sock);
+			return -1;
+		}
 		buf[sizeof(buf) - 1] = '\0';
 
 		/* Try to connect to a display; if it is the same one as
@@ -2590,7 +2605,8 @@ static GPtrArray *get_folder_item_list(gint sock)
 	GPtrArray *folders = NULL;
 
 	for (;;) {
-		fd_gets(sock, buf, sizeof(buf) - 1);
+		if (fd_gets(sock, buf, sizeof(buf) - 1) <= 0)
+			break;
 		buf[sizeof(buf) - 1] = '\0';
 		if (!STRNCMP(buf, ".\n")) {
 			break;
@@ -2610,6 +2626,18 @@ static GPtrArray *get_folder_item_list(gint sock)
 	return folders;
 }
 
+/* The argument of a remote command line "<cmd> <arg>": what follows cmd
+   and its separator, or "" when the line holds the command only (the
+   separator may be missing too). */
+static const gchar *lock_socket_cmd_arg(const gchar *buf, const gchar *cmd)
+{
+	size_t len = strlen(cmd);
+
+	if (buf[len] == '\0')
+		return "";
+	return buf + len + 1;
+}
+
 static void lock_socket_input_cb(gpointer data,
 				 gint source,
 				 GIOCondition condition)
@@ -2622,7 +2650,10 @@ static void lock_socket_input_cb(gpointer data,
 	if (sock < 0)
 		return;
 
-	fd_gets(sock, buf, sizeof(buf) - 1);
+	if (fd_gets(sock, buf, sizeof(buf) - 1) <= 0) {
+		fd_close(sock);
+		return;
+	}
 	buf[sizeof(buf) - 1] = '\0';
 
 	if (!STRNCMP(buf, "popup")) {
@@ -2648,15 +2679,18 @@ static void lock_socket_input_cb(gpointer data,
 		AttachInfo *ainfo;
 		gchar *mailto;
 
-		mailto = g_strdup(buf + strlen("compose_attach") + 1);
+		mailto = g_strdup(lock_socket_cmd_arg(buf, "compose_attach"));
 		while (fd_gets(sock, buf, sizeof(buf) - 1) > 0) {
 			buf[sizeof(buf) - 1] = '\0';
 			strretchomp(buf);
 			if (!g_strcmp0(buf, "."))
 				break;
+			/* "attach <file>" or "insert <file>" */
+			if (strchr(buf, ' ') == NULL)
+				continue;
 
 			ainfo = g_new0(AttachInfo, 1);
-			ainfo->file = g_strdup(strstr(buf, " ") + 1);
+			ainfo->file = g_strdup(strchr(buf, ' ') + 1);
 			ainfo->insert = !STRNCMP(buf, "insert ");
 			files = g_list_append(files, ainfo);
 		}
@@ -2672,10 +2706,10 @@ static void lock_socket_input_cb(gpointer data,
 		g_list_free(files);
 		g_free(mailto);
 	} else if (!STRNCMP(buf, "compose")) {
-		open_compose_new(buf + strlen("compose") + 1, NULL);
+		open_compose_new(lock_socket_cmd_arg(buf, "compose"), NULL);
 	} else if (!STRNCMP(buf, "subscribe")) {
 		main_window_popup(mainwin);
-		folder_subscribe(buf + strlen("subscribe") + 1);
+		folder_subscribe(lock_socket_cmd_arg(buf, "subscribe"));
 	} else if (!STRNCMP(buf, "send")) {
 		send_queue();
 	} else if (!STRNCMP(buf, "connection_status")) {
@@ -2862,7 +2896,7 @@ static void open_compose_new(const gchar *address, GList *attach_files)
 		g_strstrip(addr);
 	}
 
-	compose_new(NULL, addr, attach_files);
+	compose_new_with_mailto_files(NULL, addr, attach_files);
 }
 
 static void send_queue(void)

@@ -15,6 +15,26 @@
 	<quote>/Configuration/Actions...</quote> menu.
     </para>
     <para>
+	Several actions can be selected at once in the list of actions, with
+	<option>Ctrl</option>+click and <option>Shift</option>+click. The
+	buttons that move actions, and drag 'n' drop, then move the whole
+	selection as one block, keeping the order of the actions. In the menu
+	opened by a right-click on the list, <quote>Delete</quote> and
+	<quote>Duplicate</quote> apply to all the selected actions. While more
+	than one action is selected, the fields used to edit an action are
+	disabled.
+    </para>
+    <para>
+	Selected actions can also be copied or cut, then pasted elsewhere in
+	the same list: the right-click menu of the list offers
+	<quote>Cut</quote>, <quote>Copy</quote> and <quote>Paste</quote>, also
+	available with <option>Ctrl+x</option>, <option>Ctrl+c</option> and
+	<option>Ctrl+v</option> while the list has the focus. Pasted actions
+	are inserted after the last selected action, or at the end of the list
+	when no action is selected. The copied actions are kept until the
+	dialogue is closed.
+    </para>
+    <para>
         The <quote>Tools/Actions/</quote> menu will contain one submenu
 	item for each action that you have created. When you have selected
 	one or more messages in the Message List, or are viewing a message
@@ -111,6 +131,24 @@
 	the date, etc. When applying a template, the dynamic fields will be 
 	replaced with the relevant values. You can configure templates via 
 	the <quote>Tools</quote> menu.
+    </para><para>
+	Several templates can be selected at once in the list of templates,
+	with <option>Ctrl</option>+click and <option>Shift</option>+click. The
+	buttons that move templates, and drag 'n' drop, then move the whole
+	selection as one block, keeping the order of the templates. In the menu
+	opened by a right-click on the list, <quote>Delete</quote> and
+	<quote>Duplicate</quote> apply to all the selected templates. While
+	more than one template is selected, the fields used to edit a template
+	are disabled.
+    </para><para>
+	Selected templates can also be copied or cut, then pasted elsewhere in
+	the same list: the right-click menu of the list offers
+	<quote>Cut</quote>, <quote>Copy</quote> and <quote>Paste</quote>, also
+	available with <option>Ctrl+x</option>, <option>Ctrl+c</option> and
+	<option>Ctrl+v</option> while the list has the focus. Pasted templates
+	are inserted after the last selected template, or at the end of the
+	list when no template is selected. The copied templates are kept until
+	the dialogue is closed.
     </para><para>
 	When applying a template, you will be asked to <quote>Insert</quote>
 	or <quote>Replace</quote>, the difference between replacing and 
@@ -774,6 +812,31 @@
 	</listitem>
       </varlistentry>
       <varlistentry>
+	<term><literal>filtering_search_active_color</literal></term>
+	<term><literal>filtering_search_active_bgcolor</literal></term>
+	<term><literal>filtering_search_error_color</literal></term>
+	<term><literal>filtering_search_error_bgcolor</literal></term>
+	<listitem>
+	  <para>
+    Foreground and background colors to use in the search field of the
+    filtering/processing dialogue when the search has matches and when the
+    regular expression is invalid.
+    Default values are '#000000' (black), '#f5f6be' (pale yellow), '#000000'
+    (black), and '#ff7070' (pale red), respectively.
+	  </para>
+	</listitem>
+      </varlistentry>
+      <varlistentry>
+	<term><literal>filtering_word_extra_chars</literal></term>
+	<listitem>
+	  <para>
+    The characters that count as part of a word, in addition to letters and
+    digits, for the <quote>Whole word match</quote> option of filtering and
+    processing conditions. Default value is '_'.
+	  </para>
+	</listitem>
+      </varlistentry>
+      <varlistentry>
 	<term><literal>mh_compat_mode</literal></term>
 	<listitem>
 	  <para>
@@ -1027,6 +1090,21 @@
 	  <para>
     Allows Claws Mail to remember multiple SSL certificates for a given
     server/port when set to '1'. This is disabled by default ('0').
+	  </para>
+	</listitem>
+      </varlistentry>
+      <varlistentry>
+	<term><literal>unsafe_mailto_attach_insert</literal></term>
+	<listitem>
+	  <para>
+    Honour the 'attach' and 'insert' fields of mailto: links found in
+    messages (in the message body, in HTML parts and in the Mailing-List
+    menu) when set to '1'. These fields attach or insert local files into
+    the new message, so a sender could use them to get your files sent
+    back; they are therefore ignored by default ('0'). For mailto: URLs
+    given on the command line (<option>--compose</option>,
+    <option>--compose-from-file</option>), Claws Mail lists the files and
+    asks before using them; with '1' they are used without asking.
 	  </para>
 	</listitem>
       </varlistentry>

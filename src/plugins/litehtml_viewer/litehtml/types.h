@@ -2,6 +2,7 @@
 #define LH_TYPES_H
 
 #include <cstdlib>
+#include <climits>
 #include <memory>
 #include <map>
 #include <vector>
@@ -24,6 +25,50 @@ namespace litehtml
 
 	typedef unsigned char	byte;
 	typedef unsigned int	ucode_t;
+
+	// converts a CSS-derived float or double to int: a cast of a value out
+	// of the int range (or of an infinity or a NaN) is undefined behavior,
+	// so clamp it, NaN giving 0
+	inline int clamp_to_int(double val)
+	{
+		if(val != val)
+		{
+			return 0;
+		}
+		if(val >= (double) INT_MAX)
+		{
+			return INT_MAX;
+		}
+		if(val <= (double) INT_MIN)
+		{
+			return INT_MIN;
+		}
+		return (int) val;
+	}
+
+	// largest CSS length, in pixels or in any unit: Firefox's layout limit
+	// (2^30 units of 1/60 px); keeps the layout sums of int pixels from
+	// overflowing
+	const int css_length_max = 17895697;
+
+	// converts a CSS-derived float or double to int within
+	// -css_length_max..css_length_max, NaN giving 0
+	inline int clamp_to_length(double val)
+	{
+		if(val != val)
+		{
+			return 0;
+		}
+		if(val >= (double) css_length_max)
+		{
+			return css_length_max;
+		}
+		if(val <= (double) -css_length_max)
+		{
+			return -css_length_max;
+		}
+		return (int) val;
+	}
 
 	struct margins
 	{

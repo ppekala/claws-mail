@@ -463,12 +463,16 @@ static gint conv_jistoutf8(gchar *outbuf, gint outlen, const gchar *inbuf)
 	cm_return_val_if_fail(inbuf != NULL, 0);
 	cm_return_val_if_fail(outbuf != NULL, 0);
 
-	Xalloca(eucstr, outlen, return -1);
+	/* not alloca: outlen grows with the input, and on failure the
+	 * caller would use outbuf uninitialised */
+	eucstr = g_malloc(outlen);
 
-	if (conv_jistoeuc(eucstr, outlen, inbuf) <0)
+	if (conv_jistoeuc(eucstr, outlen, inbuf) < 0 ||
+	    conv_euctoutf8(outbuf, outlen, eucstr) < 0) {
+		g_free(eucstr);
 		return -1;
-	if (conv_euctoutf8(outbuf, outlen, eucstr) < 0)
-		return -1;
+	}
+	g_free(eucstr);
 	return 0;
 }
 
@@ -599,12 +603,16 @@ static gint conv_utf8tojis(gchar *outbuf, gint outlen, const gchar *inbuf)
 	cm_return_val_if_fail(inbuf != NULL, 0);
 	cm_return_val_if_fail(outbuf != NULL, 0);
 
-	Xalloca(eucstr, outlen, return -1);
+	/* not alloca: outlen grows with the input, and on failure the
+	 * caller would use outbuf uninitialised */
+	eucstr = g_malloc(outlen);
 
-	if (conv_utf8toeuc(eucstr, outlen, inbuf) < 0)
+	if (conv_utf8toeuc(eucstr, outlen, inbuf) < 0 ||
+	    conv_euctojis(outbuf, outlen, eucstr) < 0) {
+		g_free(eucstr);
 		return -1;
-	if (conv_euctojis(outbuf, outlen, eucstr) < 0)
-		return -1;
+	}
+	g_free(eucstr);
 		
 	return 0;
 }
@@ -866,6 +874,7 @@ gchar *conv_codeset_strdup(const gchar *inbuf,
 	if (conv_func != conv_noconv) {
 		len = (strlen(inbuf) + 1) * 3;
 		buf = g_malloc(len);
+		*buf = '\0';
 
 		if (conv_func(buf, len, inbuf) == 0 || !codeconv_strict_mode)
 			return g_realloc(buf, strlen(buf) + 1);
@@ -1615,8 +1624,44 @@ static gboolean conv_is_ja_locale(void)
 	return is_ja_locale != 0;
 }
 
+/* Remove the explicit bidirectional formatting characters LRE, RLE, PDF,
+   LRO, RLO (U+202A..U+202E) and LRI, RLI, FSI, PDI (U+2066..U+2069) from
+   a decoded header, in place. A sender can otherwise use e.g. RLO in a
+   display name or file name to make the rest of the line, including the
+   real address or extension, display reversed. */
+gchar *conv_strip_bidi_controls(gchar *str)
+{
+	guchar *src, *dst;
+
+	if (str == NULL)
+		return NULL;
+
+	for (src = dst = (guchar *)str; *src != '\0'; ) {
+		if (src[0] == 0xe2 &&
+		    ((src[1] == 0x80 && src[2] >= 0xaa && src[2] <= 0xae) ||
+		     (src[1] == 0x81 && src[2] >= 0xa6 && src[2] <= 0xa9))) {
+			src += 3;
+			continue;
+		}
+		*dst++ = *src++;
+	}
+	*dst = '\0';
+
+	return str;
+}
+
+static gchar *conv_unmime_header_real(const gchar *str, const gchar *default_encoding,
+				      gboolean addr_field);
+
 gchar *conv_unmime_header(const gchar *str, const gchar *default_encoding,
 			   gboolean addr_field)
+{
+	return conv_strip_bidi_controls(
+		conv_unmime_header_real(str, default_encoding, addr_field));
+}
+
+static gchar *conv_unmime_header_real(const gchar *str, const gchar *default_encoding,
+				      gboolean addr_field)
 {
 	gchar buf[BUFFSIZE];
 

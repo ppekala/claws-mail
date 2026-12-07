@@ -73,9 +73,17 @@ static struct Actions
 	GtkWidget *info_btn;
 	GtkWidget *shell_radiobtn;
 	GtkWidget *filter_radiobtn;
+	GtkWidget *edit_table;
+	GtkWidget *reg_btn;
+	GtkWidget *subst_btn;
+	GtkWidget *clear_btn;
 	
 	GtkWidget *actions_list_view;
 } actions;
+
+/* the actions copied or cut in the list, pasted in the same list only;
+ * emptied when the dialog closes */
+static GtkutListClip actions_clip = { NULL, g_free };
 
 static int modified = FALSE;
 static int modified_list = FALSE;
@@ -96,6 +104,9 @@ static void prefs_actions_delete_cb	(gpointer gtk_action, gpointer data);
 static void prefs_actions_delete_all_cb	(gpointer gtk_action, gpointer data);
 static void prefs_actions_clear_cb	(gpointer gtk_action, gpointer data);
 static void prefs_actions_duplicate_cb	(gpointer gtk_action, gpointer data);
+static void prefs_actions_cut_cb	(gpointer gtk_action, gpointer data);
+static void prefs_actions_copy_cb	(gpointer gtk_action, gpointer data);
+static void prefs_actions_paste_cb	(gpointer gtk_action, gpointer data);
 static void prefs_actions_top_cb		(GtkWidget *w, gpointer data);
 static void prefs_actions_up_cb		(GtkWidget *w, gpointer data);
 static void prefs_actions_down_cb	(GtkWidget *w, gpointer data);
@@ -437,6 +448,10 @@ static void prefs_actions_create(MainWindow *mainwin)
 	actions.filter_btn = filter_btn;
 	actions.shell_radiobtn = shell_radiobtn;
 	actions.filter_radiobtn = filter_radiobtn;
+	actions.edit_table = table;
+	actions.reg_btn = reg_btn;
+	actions.subst_btn = subst_btn;
+	actions.clear_btn = clear_btn;
 	
 	actions.actions_list_view = cond_list_view;
 }
@@ -693,7 +708,8 @@ static void prefs_actions_substitute_cb(GtkWidget *w, gpointer data)
 {
 	gint row;
 
-	row = gtkut_list_view_get_selected_row(actions.actions_list_view);
+	row = gtkut_list_view_get_single_selected_row(
+			GTK_TREE_VIEW(actions.actions_list_view));
 	if (row <= 0)
 		return;
 
@@ -703,37 +719,61 @@ static void prefs_actions_substitute_cb(GtkWidget *w, gpointer data)
 	modified_list = TRUE;
 }
 
+static void prefs_actions_remove_rows(gint *sel, gint k);
+
 static void prefs_actions_delete_cb(gpointer gtk_action, gpointer data)
 {
-	GtkTreeIter sel;
-	GtkTreeModel *model;
-	gchar *action;
-	gint row;
+	GtkTreeView *list_view = GTK_TREE_VIEW(actions.actions_list_view);
+	gint *sel;
+	gint k;
 
-	row = gtkut_list_view_get_selected_row(actions.actions_list_view);
-	if (row <= 0) 
-		return;	
-
-	if (!gtk_tree_selection_get_selected(gtk_tree_view_get_selection
-				(GTK_TREE_VIEW(actions.actions_list_view)),
-				&model, &sel))
-		return;				
-
-	if (alertpanel(_("Delete action"),
-		       _("Do you really want to delete this action?"),
-		       NULL, _("_Cancel"), "edit-delete", _("D_elete"), NULL, NULL,
-		       ALERTFOCUS_FIRST) != G_ALERTALTERNATE)
+	sel = gtkut_list_view_get_selected_rows(list_view, &k);
+	if (sel == NULL)
 		return;
 
-	/* XXX: Here's the reason why we need to store the original 
-	 * pointer: we search the slist for it. */
-	gtk_tree_model_get(model, &sel,
-			   PREFS_ACTIONS_DATA, &action,
-			   -1);
-	gtk_list_store_remove(GTK_LIST_STORE(model), &sel);
+	if (alertpanel(_("Delete action"),
+		       k > 1 ? _("Do you really want to delete the selected actions?")
+			     : _("Do you really want to delete this action?"),
+		       NULL, _("_Cancel"), "edit-delete", _("D_elete"), NULL, NULL,
+		       ALERTFOCUS_FIRST) != G_ALERTALTERNATE) {
+		g_free(sel);
+		return;
+	}
 
-	prefs_common.actions_list = g_slist_remove(prefs_common.actions_list,
-						   action);
+	prefs_actions_remove_rows(sel, k);
+	g_free(sel);
+}
+
+/* remove rows (sorted ascending) from the list and the actions list */
+static void prefs_actions_remove_rows(gint *sel, gint k)
+{
+	GtkTreeView *list_view = GTK_TREE_VIEW(actions.actions_list_view);
+	GtkTreeModel *model = gtk_tree_view_get_model(list_view);
+	GList *iters = NULL, *cur;
+	gchar *action;
+	gint i;
+
+	/* list store iterators stay valid across removals */
+	for (i = 0; i < k; i++) {
+		GtkTreeIter *iter = g_new(GtkTreeIter, 1);
+
+		if (gtk_tree_model_iter_nth_child(model, iter, NULL, sel[i]))
+			iters = g_list_prepend(iters, iter);
+		else
+			g_free(iter);
+	}
+	for (cur = iters; cur != NULL; cur = cur->next) {
+		/* XXX: Here's the reason why we need to store the original
+		 * pointer: we search the slist for it. */
+		gtk_tree_model_get(model, (GtkTreeIter *)cur->data,
+				   PREFS_ACTIONS_DATA, &action,
+				   -1);
+		gtk_list_store_remove(GTK_LIST_STORE(model), (GtkTreeIter *)cur->data);
+		prefs_common.actions_list = g_slist_remove(prefs_common.actions_list,
+							   action);
+	}
+	g_list_free_full(iters, g_free);
+
 	modified_list = TRUE;
 }
 
@@ -760,7 +800,8 @@ static void prefs_actions_clear_cb(gpointer gtk_action, gpointer data)
 	gint row;
 
 	prefs_actions_reset_dialog();
-	row = gtkut_list_view_get_selected_row(actions.actions_list_view);
+	row = gtkut_list_view_get_single_selected_row(
+			GTK_TREE_VIEW(actions.actions_list_view));
 	if (row < 1)
 		modified = FALSE;
 	else
@@ -769,97 +810,134 @@ static void prefs_actions_clear_cb(gpointer gtk_action, gpointer data)
 
 static void prefs_actions_duplicate_cb(gpointer gtk_action, gpointer data)
 {
-	gint row;
-	
-	row = gtkut_list_view_get_selected_row(actions.actions_list_view);
-	if (row <= 0)
+	GtkTreeView *list_view = GTK_TREE_VIEW(actions.actions_list_view);
+	GtkTreeModel *model = gtk_tree_view_get_model(list_view);
+	GtkTreeIter iter;
+	gchar *action;
+	gint *sel;
+	gint k, i;
+
+	sel = gtkut_list_view_get_selected_rows(list_view, &k);
+	if (sel == NULL)
 		return;
 
-	modified_list = !prefs_actions_clist_set_row(-row-2);
+	/* from the bottom up, so the rows left to copy keep their index */
+	for (i = k - 1; i >= 0; i--) {
+		if (!gtk_tree_model_iter_nth_child(model, &iter, NULL, sel[i]))
+			continue;
+		gtk_tree_model_get(model, &iter,
+				   PREFS_ACTIONS_DATA, &action,
+				   -1);
+		prefs_actions_list_view_insert_action(GTK_WIDGET(list_view),
+						      -sel[i]-2, g_strdup(action), TRUE);
+	}
+
+	g_free(sel);
+	prefs_actions_set_list();
+	modified_list = TRUE;
+}
+
+/* copy the selected actions into the clipboard; FALSE when none is selected
+ * (the clipboard is then left as it was) */
+static gboolean prefs_actions_copy_to_clip(gint **sel, gint *k)
+{
+	GtkTreeView *list_view = GTK_TREE_VIEW(actions.actions_list_view);
+	GtkTreeModel *model = gtk_tree_view_get_model(list_view);
+	GtkTreeIter iter;
+	GSList *items = NULL;
+	gchar *action;
+	gint i;
+
+	*sel = gtkut_list_view_get_selected_rows(list_view, k);
+	if (*sel == NULL)
+		return FALSE;
+
+	for (i = 0; i < *k; i++) {
+		if (!gtk_tree_model_iter_nth_child(model, &iter, NULL, (*sel)[i]))
+			continue;
+		gtk_tree_model_get(model, &iter,
+				   PREFS_ACTIONS_DATA, &action,
+				   -1);
+		if (action)
+			items = g_slist_append(items, g_strdup(action));
+	}
+	gtkut_list_clip_set(&actions_clip, items);
+
+	return TRUE;
+}
+
+static void prefs_actions_copy_cb(gpointer gtk_action, gpointer data)
+{
+	gint *sel;
+	gint k;
+
+	if (prefs_actions_copy_to_clip(&sel, &k))
+		g_free(sel);
+}
+
+static void prefs_actions_cut_cb(gpointer gtk_action, gpointer data)
+{
+	gint *sel;
+	gint k;
+
+	if (!prefs_actions_copy_to_clip(&sel, &k))
+		return;
+
+	prefs_actions_remove_rows(sel, k);
+	g_free(sel);
+}
+
+/* insert copies of the clipboard after the last selected action, or at the
+ * end, and select them */
+static void prefs_actions_paste_cb(gpointer gtk_action, gpointer data)
+{
+	GtkTreeView *list_view = GTK_TREE_VIEW(actions.actions_list_view);
+	GSList *cur;
+	gint pos, i;
+
+	if (actions_clip.items == NULL)
+		return;
+
+	pos = gtkut_list_view_get_paste_row(list_view);
+	i = 0;
+	for (cur = actions_clip.items; cur != NULL; cur = cur->next) {
+		prefs_actions_list_view_insert_action(GTK_WIDGET(list_view),
+						      -(pos + i) - 2,
+						      g_strdup((gchar *)cur->data),
+						      TRUE);
+		i++;
+	}
+	gtkut_list_view_select_rows(list_view, pos + 1,
+				    g_slist_length(actions_clip.items));
+	prefs_actions_set_list();
+	modified_list = TRUE;
+}
+
+static void prefs_actions_move(GtkutListMove move)
+{
+	if (gtkut_list_view_move_selected_rows(
+			GTK_TREE_VIEW(actions.actions_list_view), move))
+		modified_list = TRUE;
 }
 
 static void prefs_actions_top_cb(GtkWidget *w, gpointer data)
 {
-	gint row;
-	GtkTreeIter top, sel;
-	GtkTreeModel *model;
-
-	row = gtkut_list_view_get_selected_row(actions.actions_list_view);
-	if (row <= 1) 
-		return;
-
-	model = gtk_tree_view_get_model(GTK_TREE_VIEW(actions.actions_list_view));		
-	
-	if (!gtk_tree_model_iter_nth_child(model, &top, NULL, 0)
-	||  !gtk_tree_model_iter_nth_child(model, &sel, NULL, row))
-		return;
-
-	gtk_list_store_move_after(GTK_LIST_STORE(model), &sel, &top);
-	gtkut_list_view_select_row(actions.actions_list_view, 1);
-	modified_list = TRUE;
+	prefs_actions_move(GTKUT_LIST_MOVE_TOP);
 }
 
 static void prefs_actions_up_cb(GtkWidget *w, gpointer data)
 {
-	gint row;
-	GtkTreeIter top, sel;
-	GtkTreeModel *model;
-
-	row = gtkut_list_view_get_selected_row(actions.actions_list_view);
-	if (row <= 1) 
-		return;
-		
-	model = gtk_tree_view_get_model(GTK_TREE_VIEW(actions.actions_list_view));	
-
-	if (!gtk_tree_model_iter_nth_child(model, &top, NULL, row - 1)
-	||  !gtk_tree_model_iter_nth_child(model, &sel, NULL, row))
-		return;
-
-	gtk_list_store_swap(GTK_LIST_STORE(model), &top, &sel);
-	gtkut_list_view_select_row(actions.actions_list_view, row - 1);
-	modified_list = TRUE;
+	prefs_actions_move(GTKUT_LIST_MOVE_UP);
 }
 
 static void prefs_actions_down_cb(GtkWidget *w, gpointer data)
 {
-	gint row, n_rows;
-	GtkTreeIter top, sel;
-	GtkTreeModel *model;
-
-	model = gtk_tree_view_get_model(GTK_TREE_VIEW(actions.actions_list_view));	
-	n_rows = gtk_tree_model_iter_n_children(model, NULL);
-	row = gtkut_list_view_get_selected_row(actions.actions_list_view);
-	if (row < 1 || row >= n_rows - 1)
-		return;
-
-	if (!gtk_tree_model_iter_nth_child(model, &top, NULL, row)
-	||  !gtk_tree_model_iter_nth_child(model, &sel, NULL, row + 1))
-		return;
-			
-	gtk_list_store_swap(GTK_LIST_STORE(model), &top, &sel);
-	gtkut_list_view_select_row(actions.actions_list_view, row + 1);
-	modified_list = TRUE;
+	prefs_actions_move(GTKUT_LIST_MOVE_DOWN);
 }
 
 static void prefs_actions_bottom_cb(GtkWidget *w, gpointer data)
 {
-	gint row, n_rows;
-	GtkTreeIter top, sel;
-	GtkTreeModel *model;
-
-	model = gtk_tree_view_get_model(GTK_TREE_VIEW(actions.actions_list_view));	
-	n_rows = gtk_tree_model_iter_n_children(model, NULL);
-	row = gtkut_list_view_get_selected_row(actions.actions_list_view);
-	if (row < 1 || row >= n_rows - 1)
-		return;
-
-	if (!gtk_tree_model_iter_nth_child(model, &top, NULL, row)
-	||  !gtk_tree_model_iter_nth_child(model, &sel, NULL, n_rows - 1))
-		return;
-
-	gtk_list_store_move_after(GTK_LIST_STORE(model), &top, &sel);		
-	gtkut_list_view_select_row(actions.actions_list_view, n_rows - 1);
-	modified_list = TRUE;
+	prefs_actions_move(GTKUT_LIST_MOVE_BOTTOM);
 }
 
 static gint prefs_actions_deleted(GtkWidget *widget, GdkEventAny *event,
@@ -872,7 +950,25 @@ static gint prefs_actions_deleted(GtkWidget *widget, GdkEventAny *event,
 static gboolean prefs_actions_key_pressed(GtkWidget *widget, GdkEventKey *event,
 					  gpointer data)
 {
-	if (event && event->keyval == GDK_KEY_Escape)
+	if (event == NULL)
+		return FALSE;
+
+	switch (gtkut_list_view_get_clip_key(
+			GTK_TREE_VIEW(actions.actions_list_view), event)) {
+	case GTKUT_LIST_CLIP_COPY:
+		prefs_actions_copy_cb(NULL, NULL);
+		return TRUE;
+	case GTKUT_LIST_CLIP_CUT:
+		prefs_actions_cut_cb(NULL, NULL);
+		return TRUE;
+	case GTKUT_LIST_CLIP_PASTE:
+		prefs_actions_paste_cb(NULL, NULL);
+		return TRUE;
+	default:
+		break;
+	}
+
+	if (event->keyval == GDK_KEY_Escape)
 		prefs_actions_cancel(widget, data);
 	else {
 		GtkWidget *focused = gtkut_get_focused_child(
@@ -899,10 +995,16 @@ static gboolean prefs_actions_search_func_cb (GtkTreeModel *model, gint column, 
 	retval = (strncmp (key, store_string, strlen(key)) != 0);
 
 	g_free(store_string);
-	debug_print("selecting row\n");
-	path = gtk_tree_model_get_path(model, iter);
-	prefs_actions_select_row(GTK_TREE_VIEW(actions.actions_list_view), path);
-	gtk_tree_path_free(path);
+	if (!retval) {
+		GtkTreeSelection *selection = gtk_tree_view_get_selection(
+				GTK_TREE_VIEW(actions.actions_list_view));
+
+		debug_print("selecting row\n");
+		path = gtk_tree_model_get_path(model, iter);
+		gtk_tree_selection_unselect_all(selection);
+		gtk_tree_selection_select_path(selection, path);
+		gtk_tree_path_free(path);
+	}
 
 	return retval;
 }
@@ -927,6 +1029,7 @@ static void prefs_actions_cancel(GtkWidget *w, gpointer data)
 				(actions.actions_list_view)));
 	gtk_list_store_clear(store);
 	prefs_actions_read_config();
+	gtkut_list_clip_clear(&actions_clip);
 	gtk_widget_hide(actions.window);
 	gtk_window_set_modal(GTK_WINDOW(actions.window), FALSE);
 	inc_unlock();
@@ -975,6 +1078,7 @@ static void prefs_actions_ok(GtkWidget *widget, gpointer data)
 	/* Update toolbars */
 	prefs_toolbar_update_action_btns();
 	
+	gtkut_list_clip_clear(&actions_clip);
 	gtk_widget_hide(actions.window);
 	gtk_window_set_modal(GTK_WINDOW(actions.window), FALSE);
 	inc_unlock();
@@ -1005,6 +1109,7 @@ static gchar *actions_desc_strings[] = {
 	"     %u",  N_("for a user provided argument"),
 	"     %h",  N_("for a user provided hidden argument (e.g. password)"),
 	"     %s",  N_("for the text selection"),
+	"     %S",  N_("for the words of the text selection, as separate arguments"),
 	"  %as{}",  N_("apply filtering actions between {} to selected messages"),
 	"     %%",  N_("for a literal %"),
 	NULL, NULL
@@ -1105,35 +1210,56 @@ static GtkActionEntry prefs_actions_popup_entries[] =
 	{"PrefsActionsPopup/Delete",	NULL, N_("_Delete"), NULL, NULL, G_CALLBACK(prefs_actions_delete_cb) },
 	{"PrefsActionsPopup/DeleteAll",	NULL, N_("Delete _all"), NULL, NULL, G_CALLBACK(prefs_actions_delete_all_cb) },
 	{"PrefsActionsPopup/Duplicate",	NULL, N_("D_uplicate"), NULL, NULL, G_CALLBACK(prefs_actions_duplicate_cb) },
+	{"PrefsActionsPopup/Cut",	NULL, N_("Cu_t"), NULL, NULL, G_CALLBACK(prefs_actions_cut_cb) },
+	{"PrefsActionsPopup/Copy",	NULL, N_("_Copy"), NULL, NULL, G_CALLBACK(prefs_actions_copy_cb) },
+	{"PrefsActionsPopup/Paste",	NULL, N_("_Paste"), NULL, NULL, G_CALLBACK(prefs_actions_paste_cb) },
 };
 
 static void prefs_actions_row_selected(GtkTreeSelection *selection, GtkTreeView *list_view)
 {
-	GtkTreePath *path;
-	GtkTreeIter iter;
 	GtkTreeModel *model;
-	
-	if (!gtk_tree_selection_get_selected(selection, &model, &iter))
+	GList *paths;
+	gint count;
+
+	/* the edit fields follow a single selected row; with several
+	   selected rows they are cleared and disabled */
+	count = gtk_tree_selection_count_selected_rows(selection);
+	gtk_widget_set_sensitive(actions.edit_table, count <= 1);
+	gtk_widget_set_sensitive(actions.reg_btn, count <= 1);
+	gtk_widget_set_sensitive(actions.clear_btn, count <= 1);
+	gtk_widget_set_sensitive(actions.subst_btn,
+			gtkut_list_view_get_single_selected_row(list_view) > 0);
+
+	if (count != 1) {
+		prefs_actions_reset_dialog();
 		return;
-	
-	path = gtk_tree_model_get_path(model, &iter);
-	prefs_actions_select_row(list_view, path);
-	gtk_tree_path_free(path);
+	}
+
+	paths = gtk_tree_selection_get_selected_rows(selection, &model);
+	if (paths != NULL) {
+		prefs_actions_select_row(list_view, (GtkTreePath *)paths->data);
+		g_list_free_full(paths, (GDestroyNotify)gtk_tree_path_free);
+	}
 }
 
 static gint prefs_actions_list_btn_pressed(GtkWidget *widget, GdkEventButton *event,
 				   GtkTreeView *list_view)
 {
 	if (event) {
-		/* left- or right-button click */
-		if (event->button == 1 || event->button == 3) {
+		/* right-button click: a row outside the selection becomes the
+		   only selected one, a row inside it keeps the whole selection */
+		if (widget != NULL && event->button == 3) {
+			GtkTreeSelection *selection = gtk_tree_view_get_selection(list_view);
 			GtkTreePath *path = NULL;
-			if (gtk_tree_view_get_path_at_pos( list_view, event->x, event->y,
-					&path, NULL, NULL, NULL)) {
-				prefs_actions_select_row(list_view, path);
-		}
-		if (path)
-			gtk_tree_path_free(path);
+
+			if (gtk_tree_view_get_path_at_pos(list_view, event->x, event->y,
+					&path, NULL, NULL, NULL)
+					&& !gtk_tree_selection_path_is_selected(selection, path)) {
+				gtk_tree_selection_unselect_all(selection);
+				gtk_tree_selection_select_path(selection, path);
+			}
+			if (path)
+				gtk_tree_path_free(path);
 		}
 
 		/* right-button click */
@@ -1141,7 +1267,8 @@ static gint prefs_actions_list_btn_pressed(GtkWidget *widget, GdkEventButton *ev
 			GtkTreeModel *model = gtk_tree_view_get_model(list_view);
 			GtkTreeIter iter;
 			gboolean non_empty;
-			gint row;
+			gint *sel;
+			gint k;
 
 			if (!prefs_actions_popup_menu) {
 				prefs_actions_popup_action = cm_menu_create_action_group("PrefsActionsPopup",
@@ -1150,15 +1277,24 @@ static gint prefs_actions_list_btn_pressed(GtkWidget *widget, GdkEventButton *ev
 				MENUITEM_ADDUI("/Menus", "PrefsActionsPopup", "PrefsActionsPopup", GTK_UI_MANAGER_MENU)
 				MENUITEM_ADDUI("/Menus/PrefsActionsPopup", "Delete", "PrefsActionsPopup/Delete", GTK_UI_MANAGER_MENUITEM)
 				MENUITEM_ADDUI("/Menus/PrefsActionsPopup", "DeleteAll", "PrefsActionsPopup/DeleteAll", GTK_UI_MANAGER_MENUITEM)
+				MENUITEM_ADDUI("/Menus/PrefsActionsPopup", "SepClip", NULL, GTK_UI_MANAGER_SEPARATOR)
+				MENUITEM_ADDUI("/Menus/PrefsActionsPopup", "Cut", "PrefsActionsPopup/Cut", GTK_UI_MANAGER_MENUITEM)
+				MENUITEM_ADDUI("/Menus/PrefsActionsPopup", "Copy", "PrefsActionsPopup/Copy", GTK_UI_MANAGER_MENUITEM)
+				MENUITEM_ADDUI("/Menus/PrefsActionsPopup", "Paste", "PrefsActionsPopup/Paste", GTK_UI_MANAGER_MENUITEM)
+				MENUITEM_ADDUI("/Menus/PrefsActionsPopup", "SepDuplicate", NULL, GTK_UI_MANAGER_SEPARATOR)
 				MENUITEM_ADDUI("/Menus/PrefsActionsPopup", "Duplicate", "PrefsActionsPopup/Duplicate", GTK_UI_MANAGER_MENUITEM)
 				prefs_actions_popup_menu = gtk_menu_item_get_submenu(GTK_MENU_ITEM(
 						gtk_ui_manager_get_widget(gtkut_ui_manager(), "/Menus/PrefsActionsPopup")) );
 			}
 
 			/* grey out some popup menu items if there is no selected row */
-			row = gtkut_list_view_get_selected_row(GTK_WIDGET(list_view));
-			cm_menu_set_sensitive("PrefsActionsPopup/Delete", (row > 0));
-			cm_menu_set_sensitive("PrefsActionsPopup/Duplicate", (row > 0));
+			sel = gtkut_list_view_get_selected_rows(list_view, &k);
+			cm_menu_set_sensitive("PrefsActionsPopup/Delete", (sel != NULL));
+			cm_menu_set_sensitive("PrefsActionsPopup/Duplicate", (sel != NULL));
+			cm_menu_set_sensitive("PrefsActionsPopup/Cut", (sel != NULL));
+			cm_menu_set_sensitive("PrefsActionsPopup/Copy", (sel != NULL));
+			cm_menu_set_sensitive("PrefsActionsPopup/Paste", (actions_clip.items != NULL));
+			g_free(sel);
 
 			/* grey out seom popup menu items if there is no row
 			(not counting the (New) one at row 0) */
@@ -1168,6 +1304,8 @@ static gint prefs_actions_list_btn_pressed(GtkWidget *widget, GdkEventButton *ev
 			cm_menu_set_sensitive("PrefsActionsPopup/DeleteAll", non_empty);
 
 			gtk_menu_popup_at_pointer(GTK_MENU(prefs_actions_popup_menu), NULL);
+			/* handled: GtkTreeView would reduce the selection to the clicked row */
+			return TRUE;
 		}
    }
    return FALSE;
@@ -1186,6 +1324,11 @@ static gboolean prefs_actions_list_popup_menu(GtkWidget *widget, gpointer data)
    return TRUE;
 }
 
+static void prefs_actions_list_moved(GtkTreeView *list_view, gpointer data)
+{
+	modified_list = TRUE;
+}
+
 static GtkWidget *prefs_actions_list_view_create(void)
 {
 	GtkTreeView *list_view;
@@ -1202,9 +1345,11 @@ static GtkWidget *prefs_actions_list_view_create(void)
 			G_CALLBACK(prefs_actions_list_btn_pressed), list_view);
 
 	gtk_tree_view_set_reorderable(list_view, TRUE);
+	gtkut_list_view_keep_first_row(list_view);
+	gtkut_list_view_drag_rows(list_view, prefs_actions_list_moved, NULL);
 
 	selector = gtk_tree_view_get_selection(list_view);
-	gtk_tree_selection_set_mode(selector, GTK_SELECTION_BROWSE);
+	gtk_tree_selection_set_mode(selector, GTK_SELECTION_MULTIPLE);
 	g_signal_connect(G_OBJECT(selector), "changed",
 			 G_CALLBACK(prefs_actions_row_selected), list_view);
 

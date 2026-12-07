@@ -57,6 +57,100 @@
 
 #define PRODID "PRODID:-//The Gauntlet//" PACKAGE " TNEF Parser " VERSION "//EN\n"
 
+/* MAPI string and binary values come with their size and are not
+   NUL-terminated: copy them before using them as C strings */
+static gchar *vl_strdup(variableLength *vl) {
+    if (vl == NULL || vl == MAPI_UNDEFINED || vl->data == NULL || vl->size <= 0)
+        return g_strdup("");
+    return g_strndup((const gchar *)vl->data, vl->size);
+}
+
+/* the same, preceded by one byte, for the loops below that start one
+   byte before the list */
+static gchar *vl_list_dup(variableLength *vl) {
+    gchar *str = vl_strdup(vl);
+    gchar *list = g_strconcat(" ", str, NULL);
+
+    g_free(str);
+    return list;
+}
+
+static void fprintVL(FILE *fptr, const char *format, variableLength *vl) {
+    gchar *str = vl_strdup(vl);
+
+    fprintf(fptr, format, str);
+    g_free(str);
+}
+
+/* fixed-size values: read at most the 8 bytes the value holds */
+static DDWORD vl_ddword(variableLength *vl) {
+    DDWORD value = 0;
+
+    if (vl != NULL && vl != MAPI_UNDEFINED && vl->data != NULL && vl->size > 0)
+        memcpy(&value, vl->data, MIN((gsize)vl->size, sizeof(DDWORD)));
+    return value;
+}
+
+/* DecompressRTF() of libytnef (2.1.2 and earlier) copies a stored
+   ("MELA") stream with the length its header announces, without checking
+   it and without setting *size, and may read two bytes past the end of a
+   compressed ("LZFu") one, whose announced length it allocates as it is.
+   Check the header here, copy a stored stream ourselves, and give the
+   library a zero-padded copy of a compressed one. The result is to be
+   freed with free(), like the library's. */
+BYTE *tnef_decompress_rtf(variableLength *p, int *size) {
+    guint32 comp_size, raw_size, magic;
+    variableLength padded;
+    BYTE *res;
+
+    *size = 0;
+    if (p == NULL || p == MAPI_UNDEFINED || p->data == NULL || p->size < 20)
+        return NULL;
+    memcpy(&comp_size, p->data, 4);
+    memcpy(&raw_size, p->data + 4, 4);
+    memcpy(&magic, p->data + 8, 4);
+    comp_size = GUINT32_FROM_LE(comp_size);
+    raw_size = GUINT32_FROM_LE(raw_size);
+    magic = GUINT32_FROM_LE(magic);
+    if (comp_size != (guint32)p->size - 4)
+        return NULL;
+
+    if (magic == 0x414c454d) {
+        /* stored: the data follows the 16-byte header */
+        if (raw_size > (guint32)p->size - 16)
+            return NULL;
+        res = malloc(raw_size + 1);
+        if (res == NULL)
+            return NULL;
+        memcpy(res, p->data + 16, raw_size);
+        res[raw_size] = '\0';
+        *size = raw_size;
+        return res;
+    }
+    if (magic != 0x75465a4c)
+        return NULL;
+
+    /* compressed: LZFu expands at most about 8 times */
+    if (raw_size / 9 > (guint32)p->size)
+        return NULL;
+    padded.size = p->size;
+    padded.data = calloc(p->size + 2, 1);
+    if (padded.data == NULL)
+        return NULL;
+    memcpy(padded.data, p->data, p->size);
+    res = DecompressRTF(&padded, size);
+    free(padded.data);
+    if (res == NULL)
+        *size = 0;
+    return res;
+}
+
+static void vl_systime(variableLength *vl, dtr *thedate) {
+    DDWORD value = vl_ddword(vl);
+
+    MAPISysTimetoDTR((BYTE *)&value, thedate);
+}
+
 static unsigned char GetRruleCount(unsigned char a, unsigned char b) {
     return ((a << 8) | b);
 }
@@ -168,7 +262,8 @@ static char * GetRruleDayname(unsigned char a) {
 static void PrintRrule(FILE *fptr, char *recur_data, int size, TNEFStruct *TNEF) {
     variableLength *filename;
 
-    if (size < 0x1F) {
+    /* the highest offset read below is 0x23 */
+    if (size < 0x24) {
         return;
     }
 
@@ -180,7 +275,8 @@ static void PrintRrule(FILE *fptr, char *recur_data, int size, TNEFStruct *TNEF)
         if (recur_data[0x16] == 0x23 || recur_data[0x16] == 0x22 ||
                 recur_data[0x16] == 0x21) {
             if ((filename=MAPIFindUserProp(&(TNEF->MapiProperties),
-                    PROP_TAG(PT_I2, 0x0011))) != MAPI_UNDEFINED) {
+                    PROP_TAG(PT_I2, 0x0011))) != MAPI_UNDEFINED &&
+                    filename->data != NULL && filename->size > 0) {
                 fprintf(fptr, ";INTERVAL=%d", *(filename->data));
             }
             if (recur_data[0x16] == 0x22 || recur_data[0x16] == 0x21) {
@@ -244,7 +340,7 @@ static void fprintProperty(TNEFStruct *TNEF, FILE *FPTR, DWORD PROPTYPE, DWORD P
         if (vl->size > 0) {
             if ((vl->size == 1) && (vl->data[0] == 0)) {
             } else {
-                fprintf(FPTR, TEXT, vl->data);
+                fprintVL(FPTR, TEXT, vl);
             }
 	}
     }
@@ -256,7 +352,7 @@ static void fprintUserProp(TNEFStruct *TNEF, FILE *FPTR, DWORD PROPTYPE, DWORD P
         if (vl->size > 0) {
             if ((vl->size == 1) && (vl->data[0] == 0)) {
             } else {
-                fprintf(FPTR, TEXT, vl->data);
+                fprintVL(FPTR, TEXT, vl);
             }
 	}
     }
@@ -342,6 +438,8 @@ static void PrintRTF(FILE *fptr, variableLength *VL) {
 gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
     variableLength *filename;
     char *charptr, *charptr2;
+    gchar *list;
+    DDWORD ddword_tmp;
     int index;
     DDWORD *ddword_ptr;
     DDWORD ddword_val;
@@ -396,13 +494,12 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
         filename = NULL;
         if ((filename=MAPIFindUserProp(&(TNEF->MapiProperties),
                         PROP_TAG(PT_LONG, 0x8201))) != MAPI_UNDEFINED) {
-            ddword_ptr = (DDWORD*)filename->data;
-            fprintf(fptr, "SEQUENCE:%i\n", (int) *ddword_ptr);
+            fprintf(fptr, "SEQUENCE:%i\n", (int) vl_ddword(filename));
         }
         if ((filename=MAPIFindProperty(&(TNEF->MapiProperties),
                         PROP_TAG(PT_BINARY, PR_SENDER_SEARCH_KEY)))
                 != MAPI_UNDEFINED) {
-            charptr = filename->data;
+            charptr = vl_strdup(filename);
             charptr2 = strstr(charptr, ":");
             if (charptr2 == NULL)
                 charptr2 = charptr;
@@ -410,6 +507,7 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
                 charptr2++;
             fprintf(fptr, "ORGANIZER;CN=\"%s\":MAILTO:%s\n",
                     charptr2, charptr2);
+            g_free(charptr);
         }
 
         // Required Attendees
@@ -418,7 +516,8 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
                 // We have a list of required participants, so
                 // write them out.
             if (filename->size > 1) {
-                charptr = filename->data-1;
+                list = vl_list_dup(filename);
+                charptr = list;
                 charptr2=strstr(charptr+1, ";");
                 while (charptr != NULL) {
                     charptr++;
@@ -434,13 +533,15 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
                                 charptr, charptr);
                     charptr = charptr2;
                 }
+                g_free(list);
             }
             // Optional attendees
             if ((filename = MAPIFindUserProp(&(TNEF->MapiProperties),
                             PROP_TAG(PT_STRING8, 0x823c))) != MAPI_UNDEFINED) {
                     // The list of optional participants
                 if (filename->size > 1) {
-                    charptr = filename->data-1;
+                    list = vl_list_dup(filename);
+                    charptr = list;
                     charptr2=strstr(charptr+1, ";");
                     while (charptr != NULL) {
                         charptr++;
@@ -456,12 +557,14 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
                                 charptr, charptr);
                         charptr = charptr2;
                     }
+                    g_free(list);
                 }
             }
         } else if ((filename = MAPIFindUserProp(&(TNEF->MapiProperties),
                         PROP_TAG(PT_STRING8, 0x8238))) != MAPI_UNDEFINED) {
             if (filename->size > 1) {
-                charptr = filename->data-1;
+                list = vl_list_dup(filename);
+                charptr = list;
                 while (charptr != NULL) {
                     charptr++;
                     charptr2 = strstr(charptr, ";");
@@ -476,6 +579,7 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
                                 charptr, charptr);
                     charptr = charptr2;
                 }
+                g_free(list);
             }
 
         }
@@ -494,7 +598,7 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
                                 PROP_TAG(PT_BINARY, PR_RTF_COMPRESSED)))
                 != MAPI_UNDEFINED) {
             variableLength buf;
-            if ((buf.data = DecompressRTF(filename, &(buf.size))) != NULL) {
+            if ((buf.data = tnef_decompress_rtf(filename, &(buf.size))) != NULL) {
                 fprintf(fptr, "DESCRIPTION:");
                 PrintRTF(fptr, &buf);
                 free(buf.data);
@@ -512,7 +616,7 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
             }
         }
         if (filename != NULL) {
-            fprintf(fptr,"LOCATION: %s\n", filename->data);
+            fprintVL(fptr, "LOCATION: %s\n", filename);
         }
         // Date Start
         filename = NULL;
@@ -525,7 +629,7 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
         }
         if (filename != NULL) {
             fprintf(fptr, "DTSTART:");
-            MAPISysTimetoDTR(filename->data, &thedate);
+            vl_systime(filename, &thedate);
             fprintf(fptr,"%04i%02i%02iT%02i%02i%02iZ\n",
                     thedate.wYear, thedate.wMonth, thedate.wDay,
                     thedate.wHour, thedate.wMinute, thedate.wSecond);
@@ -541,7 +645,7 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
         }
         if (filename != NULL) {
             fprintf(fptr, "DTEND:");
-            MAPISysTimetoDTR(filename->data, &thedate);
+            vl_systime(filename, &thedate);
             fprintf(fptr,"%04i%02i%02iT%02i%02i%02iZ\n",
                     thedate.wYear, thedate.wMonth, thedate.wDay,
                     thedate.wHour, thedate.wMinute, thedate.wSecond);
@@ -551,7 +655,7 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
         if ((filename=MAPIFindUserProp(&(TNEF->MapiProperties),
                         PROP_TAG(PT_SYSTIME, 0x8202))) != MAPI_UNDEFINED) {
             fprintf(fptr, "CREATED:");
-            MAPISysTimetoDTR(filename->data, &thedate);
+            vl_systime(filename, &thedate);
             fprintf(fptr,"%04i%02i%02iT%02i%02i%02iZ\n",
                     thedate.wYear, thedate.wMonth, thedate.wDay,
                     thedate.wHour, thedate.wMinute, thedate.wSecond);
@@ -560,7 +664,8 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
         filename = NULL;
         if ((filename=MAPIFindUserProp(&(TNEF->MapiProperties),
                         PROP_TAG(PT_BOOLEAN, 0x8506))) != MAPI_UNDEFINED) {
-            ddword_ptr = (DDWORD*)filename->data;
+            ddword_tmp = vl_ddword(filename);
+            ddword_ptr = &ddword_tmp;
 #ifdef YTNEF_OLD_SWAPDDWORD
             ddword_val = SwapDDWord((BYTE*)ddword_ptr);
 #else
@@ -591,6 +696,8 @@ gboolean SaveVCalendar(FILE *fptr, TNEFStruct *TNEF) {
 gboolean SaveVTask(FILE *fptr, TNEFStruct *TNEF) {
 	variableLength *filename;
 	char *charptr, *charptr2;
+	gchar *list;
+	DDWORD ddword_tmp;
 	dtr thedate;
 	DDWORD *ddword_ptr;
 	DDWORD ddword_val;
@@ -608,7 +715,7 @@ gboolean SaveVTask(FILE *fptr, TNEFStruct *TNEF) {
         filename = MAPIFindUserProp(&(TNEF->MapiProperties), \
                         PROP_TAG(PT_STRING8, 0x8122));
         if (filename != MAPI_UNDEFINED) {
-            fprintf(fptr, "ORGANIZER:%s\n", filename->data);
+            fprintVL(fptr, "ORGANIZER:%s\n", filename);
         }
 
 
@@ -616,7 +723,8 @@ gboolean SaveVTask(FILE *fptr, TNEFStruct *TNEF) {
             filename = MAPIFindUserProp(&(TNEF->MapiProperties), PROP_TAG(PT_STRING8, 0x811f));
         }
         if ((filename != MAPI_UNDEFINED) && (filename->size > 1)) {
-            charptr = filename->data-1;
+            list = vl_list_dup(filename);
+            charptr = list;
             while (charptr != NULL) {
                 charptr++;
                 charptr2 = strstr(charptr, ";");
@@ -628,6 +736,7 @@ gboolean SaveVTask(FILE *fptr, TNEFStruct *TNEF) {
                 fprintf(fptr, "ATTENDEE;CN=%s;ROLE=REQ-PARTICIPANT:%s\n", charptr, charptr);
                 charptr = charptr2;
             }
+            g_free(list);
         }
 
         if (TNEF->subject.size > 0) {
@@ -646,7 +755,7 @@ gboolean SaveVTask(FILE *fptr, TNEFStruct *TNEF) {
                     PROP_TAG(PT_SYSTIME, PR_CREATION_TIME));
         if (filename != MAPI_UNDEFINED) {
             fprintf(fptr, "DTSTAMP:");
-            MAPISysTimetoDTR(filename->data, &thedate);
+            vl_systime(filename, &thedate);
             fprintf(fptr,"%04i%02i%02iT%02i%02i%02iZ\n",
                     thedate.wYear, thedate.wMonth, thedate.wDay,
                     thedate.wHour, thedate.wMinute, thedate.wSecond);
@@ -656,7 +765,7 @@ gboolean SaveVTask(FILE *fptr, TNEFStruct *TNEF) {
                     PROP_TAG(PT_SYSTIME, 0x8517));
         if (filename != MAPI_UNDEFINED) {
             fprintf(fptr, "DUE:");
-            MAPISysTimetoDTR(filename->data, &thedate);
+            vl_systime(filename, &thedate);
             fprintf(fptr,"%04i%02i%02iT%02i%02i%02iZ\n",
                     thedate.wYear, thedate.wMonth, thedate.wDay,
                     thedate.wHour, thedate.wMinute, thedate.wSecond);
@@ -665,7 +774,7 @@ gboolean SaveVTask(FILE *fptr, TNEFStruct *TNEF) {
                     PROP_TAG(PT_SYSTIME, PR_LAST_MODIFICATION_TIME));
         if (filename != MAPI_UNDEFINED) {
             fprintf(fptr, "LAST-MODIFIED:");
-            MAPISysTimetoDTR(filename->data, &thedate);
+            vl_systime(filename, &thedate);
             fprintf(fptr,"%04i%02i%02iT%02i%02i%02iZ\n",
                     thedate.wYear, thedate.wMonth, thedate.wDay,
                     thedate.wHour, thedate.wMinute, thedate.wSecond);
@@ -674,7 +783,8 @@ gboolean SaveVTask(FILE *fptr, TNEFStruct *TNEF) {
         filename = MAPIFindUserProp(&(TNEF->MapiProperties), \
                         PROP_TAG(PT_BOOLEAN, 0x8506));
         if (filename != MAPI_UNDEFINED) {
-            ddword_ptr = (DDWORD*)filename->data;
+            ddword_tmp = vl_ddword(filename);
+            ddword_ptr = &ddword_tmp;
 #ifdef YTNEF_OLD_SWAPDDWORD
             ddword_val = SwapDDWord((BYTE*)ddword_ptr);
 #else
@@ -706,7 +816,7 @@ gboolean SaveVCard(FILE *fptr, TNEFStruct *TNEF) {
         fprintf(fptr, "BEGIN:VCARD\n");
         fprintf(fptr, "VERSION:2.1\n");
         if (vl != MAPI_UNDEFINED) {
-            fprintf(fptr, "FN:%s\n", vl->data);
+            fprintVL(fptr, "FN:%s\n", vl);
         }
         fprintProperty(TNEF, fptr, PT_STRING8, PR_NICKNAME, "NICKNAME:%s\n");
         fprintUserProp(TNEF, fptr, PT_STRING8, 0x8554, "MAILER:Microsoft Outlook %s\n");
@@ -719,9 +829,9 @@ gboolean SaveVCard(FILE *fptr, TNEFStruct *TNEF) {
             if (vl->size > 0) {
                 if ((vl->size == 1) && (vl->data[0] == 0)) {
                 } else {
-                    fprintf(fptr,"ORG:%s", vl->data);
+                    fprintVL(fptr, "ORG:%s", vl);
                     if ((vl=MAPIFindProperty(&(TNEF->MapiProperties), PROP_TAG(PT_STRING8, PR_DEPARTMENT_NAME))) != MAPI_UNDEFINED) {
-                        fprintf(fptr,";%s", vl->data);
+                        fprintVL(fptr, ";%s", vl);
                     }
                     fprintf(fptr, "\n");
                 }
@@ -921,21 +1031,21 @@ gboolean SaveVCard(FILE *fptr, TNEFStruct *TNEF) {
         }
         if (vl != MAPI_UNDEFINED) {
             if (vl->size > 0)
-                fprintf(fptr, "EMAIL:%s\n", vl->data);
+                fprintVL(fptr, "EMAIL:%s\n", vl);
         }
         if ((vl=MAPIFindUserProp(&(TNEF->MapiProperties), PROP_TAG(PT_STRING8, 0x8093))) == MAPI_UNDEFINED) {
             vl=MAPIFindUserProp(&(TNEF->MapiProperties), PROP_TAG(PT_STRING8, 0x8094));
         }
         if (vl != MAPI_UNDEFINED) {
             if (vl->size > 0)
-                fprintf(fptr, "EMAIL:%s\n", vl->data);
+                fprintVL(fptr, "EMAIL:%s\n", vl);
         }
         if ((vl=MAPIFindUserProp(&(TNEF->MapiProperties), PROP_TAG(PT_STRING8, 0x80a3))) == MAPI_UNDEFINED) {
             vl=MAPIFindUserProp(&(TNEF->MapiProperties), PROP_TAG(PT_STRING8, 0x80a4));
         }
         if (vl != MAPI_UNDEFINED) {
             if (vl->size > 0)
-                fprintf(fptr, "EMAIL:%s\n", vl->data);
+                fprintVL(fptr, "EMAIL:%s\n", vl);
         }
 
         fprintProperty(TNEF, fptr, PT_STRING8, PR_BUSINESS_HOME_PAGE, "URL:%s\n");
@@ -946,14 +1056,14 @@ gboolean SaveVCard(FILE *fptr, TNEFStruct *TNEF) {
         //Birthday
         if ((vl=MAPIFindProperty(&(TNEF->MapiProperties), PROP_TAG(PT_SYSTIME, PR_BIRTHDAY))) != MAPI_UNDEFINED) {
             fprintf(fptr, "BDAY:");
-            MAPISysTimetoDTR(vl->data, &thedate);
+            vl_systime(vl, &thedate);
             fprintf(fptr, "%i-%02i-%02i\n", thedate.wYear, thedate.wMonth, thedate.wDay);
         }
 
         //Anniversary
         if ((vl=MAPIFindProperty(&(TNEF->MapiProperties), PROP_TAG(PT_SYSTIME, PR_WEDDING_ANNIVERSARY))) != MAPI_UNDEFINED) {
             fprintf(fptr, "X-EVOLUTION-ANNIVERSARY:");
-            MAPISysTimetoDTR(vl->data, &thedate);
+            vl_systime(vl, &thedate);
             fprintf(fptr, "%i-%02i-%02i\n", thedate.wYear, thedate.wMonth, thedate.wDay);
         }
         fprintf(fptr, "END:VCARD\n");

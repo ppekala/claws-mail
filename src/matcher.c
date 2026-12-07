@@ -103,6 +103,10 @@ static const MatchParser matchparser_tab[] = {
 	{MATCHCRITERIA_NOT_CC, "~cc"},
 	{MATCHCRITERIA_TO_OR_CC, "to_or_cc"},
 	{MATCHCRITERIA_NOT_TO_AND_NOT_CC, "~to_or_cc"},
+	{MATCHCRITERIA_FROM_OR_SENDER, "from_or_sender"},
+	{MATCHCRITERIA_NOT_FROM_AND_NOT_SENDER, "~from_or_sender"},
+	{MATCHCRITERIA_ANY_ADDRESS, "any_address"},
+	{MATCHCRITERIA_NOT_ANY_ADDRESS, "~any_address"},
 	{MATCHCRITERIA_TAG, "tag"},
 	{MATCHCRITERIA_NOT_TAG, "~tag"},
 	{MATCHCRITERIA_TAGGED, "tagged"},
@@ -136,6 +140,8 @@ static const MatchParser matchparser_tab[] = {
 	/* content have to be read */
 	{MATCHCRITERIA_HEADER, "header"},
 	{MATCHCRITERIA_NOT_HEADER, "~header"},
+	{MATCHCRITERIA_HEADER_EXISTS, "header_exists"},
+	{MATCHCRITERIA_NOT_HEADER_EXISTS, "~header_exists"},
 	{MATCHCRITERIA_HEADERS_PART, "headers_part"},
 	{MATCHCRITERIA_NOT_HEADERS_PART, "~headers_part"},
 	{MATCHCRITERIA_HEADERS_CONT, "headers_cont"},
@@ -152,6 +158,10 @@ static const MatchParser matchparser_tab[] = {
 	{MATCHTYPE_MATCH, "match"},
 	{MATCHTYPE_REGEXPCASE, "regexpcase"},
 	{MATCHTYPE_REGEXP, "regexp"},
+	{MATCHTYPE_MATCHCASEWORD, "matchcaseword"},
+	{MATCHTYPE_MATCHWORD, "matchword"},
+	{MATCHTYPE_REGEXPCASEWORD, "regexpcaseword"},
+	{MATCHTYPE_REGEXPWORD, "regexpword"},
 
 	/* actions */
 	{MATCHACTION_SCORE, "score"},    /* for backward compatibility */
@@ -194,6 +204,7 @@ enum {
 	CONTEXT_FROM,
 	CONTEXT_TO,
 	CONTEXT_CC,
+	CONTEXT_SENDER,
 	CONTEXT_NEWSGROUPS,
 	CONTEXT_MESSAGEID,
 	CONTEXT_IN_REPLY_TO,
@@ -216,6 +227,7 @@ void matcher_init(void)
 	context_str[CONTEXT_FROM] = g_strdup_printf(_("%s header"), prefs_common_translated_header_name("From:"));
 	context_str[CONTEXT_TO] = g_strdup_printf(_("%s header"), prefs_common_translated_header_name("To:"));
 	context_str[CONTEXT_CC] = g_strdup_printf(_("%s header"), prefs_common_translated_header_name("Cc:"));
+	context_str[CONTEXT_SENDER] = g_strdup_printf(_("%s header"), prefs_common_translated_header_name("Sender:"));
 	context_str[CONTEXT_NEWSGROUPS] = g_strdup_printf(_("%s header"), prefs_common_translated_header_name("Newsgroups:"));
 	context_str[CONTEXT_MESSAGEID] = g_strdup_printf(_("%s header"), prefs_common_translated_header_name("Message-ID:"));
 	context_str[CONTEXT_IN_REPLY_TO] = g_strdup_printf(_("%s header"), prefs_common_translated_header_name("In-Reply-To:"));
@@ -455,6 +467,101 @@ static gboolean match_with_addresses_in_addressbook
 }
 
 /*!
+ *\brief	Tell whether a character is part of a word, for the
+ *		word match types: letters and digits, plus the characters
+ *		of the filtering_word_extra_chars hidden preference
+ */
+static gboolean matcher_is_word_char(gunichar c)
+{
+	const gchar *extra = prefs_common.filtering_word_extra_chars;
+
+	if (g_unichar_isalnum(c))
+		return TRUE;
+
+	return (extra != NULL && g_utf8_strchr(extra, -1, c) != NULL);
+}
+
+/*!
+ *\brief	Find word as a whole word in str: an occurrence counts only
+ *		if no word character touches it on either side
+ */
+gboolean matcher_find_word(const gchar *str, const gchar *word)
+{
+	const gchar *p = str;
+	gsize len = strlen(word);
+
+	while ((p = strstr(p, word)) != NULL) {
+		const gchar *end = p + len;
+		gunichar before = (gunichar) -1;
+		gunichar after = (gunichar) -1;
+
+		if (p > str)
+			before = g_utf8_get_char_validated(
+					g_utf8_find_prev_char(str, p), -1);
+		if (*end != '\0')
+			after = g_utf8_get_char_validated(end, -1);
+
+		/* invalid UTF-8 (negative values) is not a word character */
+		if ((before >= (gunichar) -2 || !matcher_is_word_char(before)) &&
+		    (after >= (gunichar) -2 || !matcher_is_word_char(after)))
+			return TRUE;
+
+		if (*p == '\0')
+			break;
+		p++;
+	}
+
+	return FALSE;
+}
+
+/*!
+ *\brief	Build the regular expression for the regexp word match
+ *		types: expr, preceded by the start of the string or a
+ *		non-word character, and followed by a non-word character or
+ *		the end of the string. The expression gets two groups in
+ *		front of its own, so its back-references are shifted.
+ */
+gchar *matcher_word_regexp(const gchar *expr)
+{
+	const gchar *extra = prefs_common.filtering_word_extra_chars;
+	GString *class = g_string_new(NULL);
+	gboolean has_close = FALSE;
+	gboolean has_open = FALSE;
+	gboolean has_dash = FALSE;
+	const gchar *p;
+	gchar *pattern;
+
+	/* bracket expression content: ']' must come first, '[' must not
+	 * be followed by ':', '.' or '=', '-' must come last. Copying
+	 * the other bytes as they are keeps multibyte characters whole. */
+	for (p = extra; p != NULL && *p != '\0'; p++) {
+		if (*p == ']')
+			has_close = TRUE;
+		else if (*p == '[')
+			has_open = TRUE;
+		else if (*p == '-')
+			has_dash = TRUE;
+	}
+	if (has_close)
+		g_string_append_c(class, ']');
+	g_string_append(class, "[:alnum:]");
+	for (p = extra; p != NULL && *p != '\0'; p++) {
+		if (*p != ']' && *p != '[' && *p != '-')
+			g_string_append_c(class, *p);
+	}
+	if (has_open)
+		g_string_append_c(class, '[');
+	if (has_dash)
+		g_string_append_c(class, '-');
+
+	pattern = g_strdup_printf("(^|[^%s])(%s)([^%s]|$)",
+				  class->str, expr, class->str);
+	g_string_free(class, TRUE);
+
+	return pattern;
+}
+
+/*!
  *\brief	Find out if a string matches a condition
  *
  *\param	prop Matcher structure
@@ -470,11 +577,23 @@ static gboolean matcherprop_string_match(MatcherProp *prop, const gchar *str,
 	const gchar *down_expr;
 	gboolean ret = FALSE;
 	gboolean should_free = FALSE;
+	gboolean ignore_case;
+	gboolean word;
+	const gchar *word_note;
 	if (str == NULL)
 		return FALSE;
 
-	if (prop->matchtype == MATCHTYPE_REGEXPCASE ||
-	    prop->matchtype == MATCHTYPE_MATCHCASE) {
+	ignore_case = (prop->matchtype == MATCHTYPE_REGEXPCASE ||
+		       prop->matchtype == MATCHTYPE_MATCHCASE ||
+		       prop->matchtype == MATCHTYPE_REGEXPCASEWORD ||
+		       prop->matchtype == MATCHTYPE_MATCHCASEWORD);
+	word = (prop->matchtype == MATCHTYPE_REGEXPCASEWORD ||
+		prop->matchtype == MATCHTYPE_REGEXPWORD ||
+		prop->matchtype == MATCHTYPE_MATCHCASEWORD ||
+		prop->matchtype == MATCHTYPE_MATCHWORD);
+	word_note = word ? " as a whole word" : "";
+
+	if (ignore_case) {
 		str1 = g_utf8_casefold(str, -1);
 		if (!prop->casefold_expr) {
 			prop->casefold_expr = g_utf8_casefold(prop->expr, -1);
@@ -491,18 +610,23 @@ static gboolean matcherprop_string_match(MatcherProp *prop, const gchar *str,
 	switch (prop->matchtype) {
 	case MATCHTYPE_REGEXPCASE:
 	case MATCHTYPE_REGEXP:
+	case MATCHTYPE_REGEXPCASEWORD:
+	case MATCHTYPE_REGEXPWORD:
 		if (!prop->preg && (prop->error == 0)) {
+			gchar *pattern = word ? matcher_word_regexp(down_expr)
+					      : g_strdup(down_expr);
+
 			prop->preg = g_new0(regex_t, 1);
 			/* if regexp then don't use the escaped string */
-			if (regcomp(prop->preg, down_expr,
+			if (regcomp(prop->preg, pattern,
 				    REG_NOSUB | REG_EXTENDED
-				    | ((prop->matchtype == MATCHTYPE_REGEXPCASE)
-				    ? REG_ICASE : 0)) != 0) {
+				    | (ignore_case ? REG_ICASE : 0)) != 0) {
 				prop->error = 1;
                 regfree(prop->preg);
 				g_free(prop->preg);
 				prop->preg = NULL;
 			}
+			g_free(pattern);
 		}
 		if (prop->preg == NULL) {
 			ret = FALSE;
@@ -522,21 +646,26 @@ static gboolean matcherprop_string_match(MatcherProp *prop, const gchar *str,
 			strretchomp(stripped);
 			if (ret) {
 				log_print(LOG_DEBUG_FILTERING,
-						"%s value [ %s ] matches regular expression [ %s ] (%s)\n",
-						debug_context, stripped, prop->expr,
-						prop->matchtype == MATCHTYPE_REGEXP ? _("Case sensitive"):_("Case insensitive"));
+						"%s value [ %s ] matches regular expression [ %s ]%s (%s)\n",
+						debug_context, stripped, prop->expr, word_note,
+						ignore_case ? _("Case insensitive"):_("Case sensitive"));
 			} else {
 				log_print(LOG_DEBUG_FILTERING,
-						"%s value [ %s ] does NOT match regular expression [ %s ] (%s)\n",
-						debug_context, stripped, prop->expr,
-						prop->matchtype == MATCHTYPE_REGEXP ? _("Case sensitive"):_("Case insensitive"));
+						"%s value [ %s ] does NOT match regular expression [ %s ]%s (%s)\n",
+						debug_context, stripped, prop->expr, word_note,
+						ignore_case ? _("Case insensitive"):_("Case sensitive"));
 			}
 			g_free(stripped);
 		}
 		break;
 	case MATCHTYPE_MATCHCASE:
 	case MATCHTYPE_MATCH:
-		ret = (strstr(str1, down_expr) != NULL);
+	case MATCHTYPE_MATCHCASEWORD:
+	case MATCHTYPE_MATCHWORD:
+		if (word)
+			ret = matcher_find_word(str1, down_expr);
+		else
+			ret = (strstr(str1, down_expr) != NULL);
 
 		/* debug output */
 		if (debug_filtering_session
@@ -546,14 +675,14 @@ static gboolean matcherprop_string_match(MatcherProp *prop, const gchar *str,
 			strretchomp(stripped);
 			if (ret) {
 				log_print(LOG_DEBUG_FILTERING,
-						"%s value [ %s ] contains [ %s ] (%s)\n",
-						debug_context, stripped, prop->expr,
-						prop->matchtype == MATCHTYPE_MATCH ? _("Case sensitive"):_("Case insensitive"));
+						"%s value [ %s ] contains [ %s ]%s (%s)\n",
+						debug_context, stripped, prop->expr, word_note,
+						ignore_case ? _("Case insensitive"):_("Case sensitive"));
 			} else {
 				log_print(LOG_DEBUG_FILTERING,
-						"%s value [ %s ] does NOT contain [ %s ] (%s)\n",
-						debug_context, stripped, prop->expr,
-						prop->matchtype == MATCHTYPE_MATCH ? _("Case sensitive"):_("Case insensitive"));
+						"%s value [ %s ] does NOT contain [ %s ]%s (%s)\n",
+						debug_context, stripped, prop->expr, word_note,
+						ignore_case ? _("Case insensitive"):_("Case sensitive"));
 			}
 			g_free(stripped);
 		}
@@ -776,7 +905,24 @@ static gboolean matcherprop_match_test(const MatcherProp *prop,
  *
  *\return	gboolean TRUE if a match
  */
-static gboolean matcherprop_match(MatcherProp *prop, 
+
+/*!
+ *\brief	Match against the Sender: header. Unlike From/To/Cc it is not
+ *		cached in MsgInfo, so it is read from the message on demand
+ *		(used by the FROM_OR_SENDER and ANY_ADDRESS criteria).
+ */
+static gboolean matcherprop_match_sender(MatcherProp *prop, MsgInfo *info)
+{
+	gchar *sender = NULL;
+	gboolean ret = FALSE;
+
+	if (procheader_get_header_from_msginfo(info, &sender, "Sender:") >= 0)
+		ret = matcherprop_string_match(prop, sender, context_str[CONTEXT_SENDER]);
+	g_free(sender);
+	return ret;
+}
+
+static gboolean matcherprop_match(MatcherProp *prop,
 				  MsgInfo *info)
 {
 	time_t t;
@@ -894,6 +1040,22 @@ static gboolean matcherprop_match(MatcherProp *prop,
 		     || matcherprop_string_match(prop, info->cc, context_str[CONTEXT_CC]);
 	case MATCHCRITERIA_NOT_TO_AND_NOT_CC:
 		return !matcherprop_string_match(prop, info->to, context_str[CONTEXT_TO])
+		     && !matcherprop_string_match(prop, info->cc, context_str[CONTEXT_CC]);
+	case MATCHCRITERIA_FROM_OR_SENDER:
+		return matcherprop_string_match(prop, info->from, context_str[CONTEXT_FROM])
+		     || matcherprop_match_sender(prop, info);
+	case MATCHCRITERIA_NOT_FROM_AND_NOT_SENDER:
+		return !matcherprop_string_match(prop, info->from, context_str[CONTEXT_FROM])
+		     && !matcherprop_match_sender(prop, info);
+	case MATCHCRITERIA_ANY_ADDRESS:
+		return matcherprop_string_match(prop, info->from, context_str[CONTEXT_FROM])
+		     || matcherprop_match_sender(prop, info)
+		     || matcherprop_string_match(prop, info->to, context_str[CONTEXT_TO])
+		     || matcherprop_string_match(prop, info->cc, context_str[CONTEXT_CC]);
+	case MATCHCRITERIA_NOT_ANY_ADDRESS:
+		return !matcherprop_string_match(prop, info->from, context_str[CONTEXT_FROM])
+		     && !matcherprop_match_sender(prop, info)
+		     && !matcherprop_string_match(prop, info->to, context_str[CONTEXT_TO])
 		     && !matcherprop_string_match(prop, info->cc, context_str[CONTEXT_CC]);
 	case MATCHCRITERIA_TAG:
 		return matcherprop_tag_match(prop, info, context_str[CONTEXT_TAG]);
@@ -1334,11 +1496,29 @@ static gboolean matcherprop_match_one_header(MatcherProp *matcher,
 	Header *header = NULL;
 
 	switch (matcher->criteria) {
-	case MATCHCRITERIA_HEADER:
-	case MATCHCRITERIA_NOT_HEADER:
+	case MATCHCRITERIA_HEADER_EXISTS:
+	case MATCHCRITERIA_NOT_HEADER_EXISTS:
+		/* presence only: the value is irrelevant, and a header present
+		 * with an empty value still counts as present. The negative form
+		 * is evaluated with MATCH_ALL (see matcherlist_match_headers), so
+		 * here it reports "this line is not the one", and absence is
+		 * concluded only after every header line has been seen. */
 		header = procheader_parse_header(buf);
 		if (!header)
 			return FALSE;
+		result = procheader_headername_equal(header->name,
+						     matcher->header);
+		procheader_header_free(header);
+		if (matcher->criteria == MATCHCRITERIA_NOT_HEADER_EXISTS)
+			return !result;
+		return result;
+	case MATCHCRITERIA_HEADER:
+	case MATCHCRITERIA_NOT_HEADER:
+		/* negative form: MATCH_ALL (see matcherlist_match_headers), a
+		 * line of another header does not match */
+		header = procheader_parse_header(buf);
+		if (!header)
+			return matcher->criteria == MATCHCRITERIA_NOT_HEADER;
 		if (procheader_headername_equal(header->name,
 						matcher->header)) {
 			if (matcher->criteria == MATCHCRITERIA_HEADER)
@@ -1350,6 +1530,8 @@ static gboolean matcherprop_match_one_header(MatcherProp *matcher,
 		}
 		else {
 			procheader_header_free(header);
+			if (matcher->criteria == MATCHCRITERIA_NOT_HEADER)
+				return TRUE;
 		}
 		break;
 	case MATCHCRITERIA_HEADERS_PART:
@@ -1452,6 +1634,8 @@ static gboolean matcherprop_criteria_headers(const MatcherProp *matcher)
 	switch (matcher->criteria) {
 	case MATCHCRITERIA_HEADER:
 	case MATCHCRITERIA_NOT_HEADER:
+	case MATCHCRITERIA_HEADER_EXISTS:
+	case MATCHCRITERIA_NOT_HEADER_EXISTS:
 	case MATCHCRITERIA_HEADERS_PART:
 	case MATCHCRITERIA_HEADERS_CONT:
 	case MATCHCRITERIA_NOT_HEADERS_PART:
@@ -1512,6 +1696,8 @@ static gboolean matcherlist_match_headers(MatcherList *matchers, FILE *fp)
 			/* determine the match range (all, any are our concern here) */
 			if (matcher->criteria == MATCHCRITERIA_NOT_HEADERS_PART ||
 			    matcher->criteria == MATCHCRITERIA_NOT_HEADERS_CONT ||
+			    matcher->criteria == MATCHCRITERIA_NOT_HEADER ||
+			    matcher->criteria == MATCHCRITERIA_NOT_HEADER_EXISTS ||
 			    matcher->criteria == MATCHCRITERIA_NOT_MESSAGE) {
 				match = MATCH_ALL;
 
@@ -1931,6 +2117,10 @@ gboolean matcherlist_match(MatcherList *matchers, MsgInfo *info)
 		case MATCHCRITERIA_NOT_CC:
 		case MATCHCRITERIA_TO_OR_CC:
 		case MATCHCRITERIA_NOT_TO_AND_NOT_CC:
+		case MATCHCRITERIA_FROM_OR_SENDER:
+		case MATCHCRITERIA_NOT_FROM_AND_NOT_SENDER:
+		case MATCHCRITERIA_ANY_ADDRESS:
+		case MATCHCRITERIA_NOT_ANY_ADDRESS:
 		case MATCHCRITERIA_TAG:
 		case MATCHCRITERIA_NOT_TAG:
 		case MATCHCRITERIA_TAGGED:
@@ -2149,6 +2339,14 @@ gchar *matcherprop_to_string(MatcherProp *matcher)
 		g_free(quoted_header);
 		g_free(quoted_expr);
 		return matcher_str;
+	case MATCHCRITERIA_HEADER_EXISTS:
+	case MATCHCRITERIA_NOT_HEADER_EXISTS:
+		/* a header name, and no match type or expression at all */
+		quoted_header = matcher_quote_str(matcher->header);
+		matcher_str = g_strdup_printf("%s \"%s\"",
+					      criteria_str, quoted_header);
+		g_free(quoted_header);
+		return matcher_str;
 	}
 
 	matchtype_str = NULL;
@@ -2165,6 +2363,10 @@ gchar *matcherprop_to_string(MatcherProp *matcher)
 	case MATCHTYPE_MATCHCASE:
 	case MATCHTYPE_REGEXP:
 	case MATCHTYPE_REGEXPCASE:
+	case MATCHTYPE_MATCHWORD:
+	case MATCHTYPE_MATCHCASEWORD:
+	case MATCHTYPE_REGEXPWORD:
+	case MATCHTYPE_REGEXPCASEWORD:
 		quoted_expr = matcher_quote_str(matcher->expr);
 		if (matcher->header) {
 			quoted_header = matcher_quote_str(matcher->header);
@@ -2272,7 +2474,8 @@ gchar *matching_build_command(const gchar *cmd, MsgInfo *info)
 
 	size = STRLEN_ZERO(cmd) + 1;
 	while (*s != '\0') {
-		if (*s == '%') {
+		/* a '%' ending the command is copied as is */
+		if (*s == '%' && s[1] != '\0') {
 			s++;
 			switch (*s) {
 			case '%':
@@ -2329,7 +2532,8 @@ gchar *matching_build_command(const gchar *cmd, MsgInfo *info)
 	p = processed_cmd;
 
 	while (*s != '\0') {
-		if (*s == '%') {
+		/* a '%' ending the command is copied as is */
+		if (*s == '%' && s[1] != '\0') {
 			s++;
 			switch (*s) {
 			case '%':

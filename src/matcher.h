@@ -89,6 +89,8 @@ enum {
 	MC_(TO), MC_(NOT_TO),
 	MC_(CC), MC_(NOT_CC),
 	MC_(TO_OR_CC), MC_(NOT_TO_AND_NOT_CC),
+	MC_(FROM_OR_SENDER), MC_(NOT_FROM_AND_NOT_SENDER),
+	MC_(ANY_ADDRESS), MC_(NOT_ANY_ADDRESS),
 	MC_(AGE_GREATER), MC_(AGE_LOWER),
 	MC_(AGE_GREATER_HOURS), MC_(AGE_LOWER_HOURS),
 	MC_(DATE_AFTER), MC_(DATE_BEFORE),
@@ -98,6 +100,7 @@ enum {
 	MC_(REFERENCES), MC_(NOT_REFERENCES),
 	MC_(SCORE_GREATER), MC_(SCORE_LOWER),
 	MC_(HEADER), MC_(NOT_HEADER),
+	MC_(HEADER_EXISTS), MC_(NOT_HEADER_EXISTS),
 	MC_(HEADERS_PART), MC_(NOT_HEADERS_PART),
 	MC_(HEADERS_CONT), MC_(NOT_HEADERS_CONT),
 	MC_(MESSAGE), MC_(NOT_MESSAGE),
@@ -116,6 +119,10 @@ enum {
 	MT_(MATCH),
 	MT_(REGEXPCASE),
 	MT_(REGEXP),
+	MT_(MATCHCASEWORD),
+	MT_(MATCHWORD),
+	MT_(REGEXPCASEWORD),
+	MT_(REGEXPWORD),
 	/* actions */
 	MA_(SCORE),
 	MA_(EXECUTE),
@@ -192,5 +199,9 @@ void prefs_matcher_read_config		(void);
 void prefs_matcher_write_config		(void);
 
 gchar * matcher_quote_str(const gchar * src);
+
+gboolean matcher_find_word		(const gchar	*str,
+					 const gchar	*word);
+gchar *matcher_word_regexp		(const gchar	*expr);
 
 #endif

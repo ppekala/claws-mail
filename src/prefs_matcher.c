@@ -95,6 +95,7 @@ static struct Matcher {
 	GtkWidget *numeric_label;
 	GtkWidget *addressbook_folder_combo;
 	GtkWidget *case_checkbtn;
+	GtkWidget *word_checkbtn;
 	GtkWidget *regexp_checkbtn;
 	GtkWidget *color_optmenu;
 	GtkWidget *calendar;
@@ -108,6 +109,7 @@ static struct Matcher {
 	GtkTreeModel *model_date;
 	GtkTreeModel *model_age_units;
 	GtkTreeModel *model_contain;
+	GtkTreeModel *model_contain_header;
 	GtkTreeModel *model_found;
 	GtkTreeModel *model_flags;
 	GtkTreeModel *model_headers;
@@ -189,7 +191,10 @@ enum {
 	CRITERIA_HEADERS_CONT = 42,
 
 	CRITERIA_DATE_AFTER = 43,
-	CRITERIA_DATE_BEFORE = 44
+	CRITERIA_DATE_BEFORE = 44,
+
+	CRITERIA_FROM_OR_SENDER = 45,
+	CRITERIA_ANY_ADDRESS = 46
 };
 
 enum {
@@ -236,7 +241,11 @@ enum {
  */
 enum {
 	PREDICATE_CONTAINS = 0,
-	PREDICATE_DOES_NOT_CONTAIN = 1
+	PREDICATE_DOES_NOT_CONTAIN = 1,
+	/* header criteria only (matcher.model_contain_header): test the presence
+	 * of the header instead of its value, so no pattern is involved */
+	PREDICATE_EXISTS = 2,
+	PREDICATE_DOES_NOT_EXIST = 3
 };
 
 /*!
@@ -277,6 +286,8 @@ static void prefs_matcher_criteria_select	(GtkWidget *widget,
 						 gpointer   user_data);
 static void prefs_matcher_second_criteria_sel	(GtkWidget *widget,
 						 gpointer   user_data);
+static void prefs_matcher_pred_sel		(GtkWidget *widget,
+						 gpointer   user_data);
 static void prefs_matcher_set_model		(GtkWidget *wiget,
 						 GtkTreeModel *model);
 static MatcherList *prefs_matcher_get_list	(void);
@@ -313,6 +324,10 @@ static int header_name_to_crit(const gchar *header)
 		return CRITERIA_CC;
 	if (!strcasecmp(header, "To or Cc"))
 		return CRITERIA_TO_OR_CC;
+	if (!strcasecmp(header, "From or Sender"))
+		return CRITERIA_FROM_OR_SENDER;
+	if (!strcasecmp(header, "Any address"))
+		return CRITERIA_ANY_ADDRESS;
 	if (!strcasecmp(header, "Message-ID"))
 		return CRITERIA_MESSAGEID;
 	if (!strcasecmp(header, "In-Reply-To"))
@@ -368,6 +383,16 @@ static void prefs_matcher_models_create(void)
 	COMBOBOX_ADD(store, _("contains"), 0);
 	COMBOBOX_ADD(store, _("doesn't contain"), 0);
 	matcher.model_contain = GTK_TREE_MODEL(store);
+
+	/* same predicates as model_contain, plus the two that test the presence
+	 * of the header rather than its value; used for header criteria only, so
+	 * "exists" is not offered where it would be meaningless (body, tags, ...) */
+	store = gtk_list_store_new(3, G_TYPE_STRING, G_TYPE_INT, G_TYPE_BOOLEAN);
+	COMBOBOX_ADD(store, _("contains"), 0);
+	COMBOBOX_ADD(store, _("doesn't contain"), 0);
+	COMBOBOX_ADD(store, _("exists"), 0);
+	COMBOBOX_ADD(store, _("doesn't exist"), 0);
+	matcher.model_contain_header = GTK_TREE_MODEL(store);
 	
 	store = gtk_list_store_new(3, G_TYPE_STRING, G_TYPE_INT, G_TYPE_BOOLEAN);
 	COMBOBOX_ADD(store, "Subject", CRITERIA_SUBJECT);
@@ -375,6 +400,8 @@ static void prefs_matcher_models_create(void)
 	COMBOBOX_ADD(store, "To", CRITERIA_TO);
 	COMBOBOX_ADD(store, "Cc", CRITERIA_CC);
 	COMBOBOX_ADD(store, "To or Cc", CRITERIA_TO_OR_CC);
+	COMBOBOX_ADD(store, "From or Sender", CRITERIA_FROM_OR_SENDER);
+	COMBOBOX_ADD(store, "Any address", CRITERIA_ANY_ADDRESS);
 	COMBOBOX_ADD(store, "Message-ID", CRITERIA_MESSAGEID);
 	COMBOBOX_ADD(store, "In-Reply-To", CRITERIA_INREPLYTO);
 	COMBOBOX_ADD(store, "Newsgroups", CRITERIA_NEWSGROUPS);
@@ -529,6 +556,7 @@ static void prefs_matcher_create(void)
 	
 	GtkWidget *regexp_checkbtn;
 	GtkWidget *case_checkbtn;
+	GtkWidget *word_checkbtn;
 
 	GtkWidget *reg_hbox;
 	GtkWidget *btn_hbox;
@@ -707,6 +735,9 @@ static void prefs_matcher_create(void)
 
 	match_combo = gtkut_sc_combobox_create(NULL, TRUE);
 	gtk_box_pack_start(GTK_BOX(match_hbox), match_combo, TRUE, TRUE, 0);
+	g_signal_connect(G_OBJECT(match_combo), "changed",
+			 G_CALLBACK(prefs_matcher_pred_sel),
+			 NULL);
 	
 	/* color labels combo */
 	color_optmenu = colorlabel_create_combobox_colormenu();
@@ -748,7 +779,8 @@ static void prefs_matcher_create(void)
 
 	vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, VSPACING_NARROW);
 	PACK_CHECK_BUTTON(vbox, case_checkbtn, _("Case sensitive"));
-	PACK_CHECK_BUTTON(vbox, regexp_checkbtn, _("Use regexp"));
+	PACK_CHECK_BUTTON(vbox, word_checkbtn, _("Whole word match"));
+	PACK_CHECK_BUTTON(vbox, regexp_checkbtn, _("Regular expression"));
 	gtk_box_pack_start(GTK_BOX(hbox), vbox, TRUE, TRUE, 0);
 
 	gtk_box_pack_end(GTK_BOX(hbox), gtk_label_new(""), TRUE, TRUE, 0);
@@ -879,6 +911,7 @@ static void prefs_matcher_create(void)
 	matcher.addressbook_folder_combo = addressbook_folder_combo;
 	matcher.match_combo = match_combo;
 	matcher.case_checkbtn = case_checkbtn;
+	matcher.word_checkbtn = word_checkbtn;
 	matcher.regexp_checkbtn = regexp_checkbtn;
 	matcher.bool_op_combo = bool_op_combo;
 	matcher.test_btn = test_btn;
@@ -986,6 +1019,7 @@ static void prefs_matcher_reset_condition(void)
 	gtk_entry_set_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN((matcher.addressbook_folder_combo)))), "");
 	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn), FALSE);
 	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn), FALSE);
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.word_checkbtn), FALSE);
 
 	gtk_calendar_select_today(GTK_CALENDAR(matcher.calendar));
 	gtkut_time_select_select_by_time(GTK_COMBO_BOX(matcher.time_entry), 0, 0);
@@ -1158,6 +1192,12 @@ static gint prefs_matcher_get_criteria_from_matching(gint matching_id)
 	case MATCHCRITERIA_NOT_TO_AND_NOT_CC:
 	case MATCHCRITERIA_TO_OR_CC:
 		return CRITERIA_TO_OR_CC;
+	case MATCHCRITERIA_NOT_FROM_AND_NOT_SENDER:
+	case MATCHCRITERIA_FROM_OR_SENDER:
+		return CRITERIA_FROM_OR_SENDER;
+	case MATCHCRITERIA_NOT_ANY_ADDRESS:
+	case MATCHCRITERIA_ANY_ADDRESS:
+		return CRITERIA_ANY_ADDRESS;
 	case MATCHCRITERIA_NOT_TAG:
 	case MATCHCRITERIA_TAG:
 		return CRITERIA_TAG;
@@ -1178,6 +1218,9 @@ static gint prefs_matcher_get_criteria_from_matching(gint matching_id)
 		return CRITERIA_HEADERS_CONT;
 	case MATCHCRITERIA_NOT_HEADER:
 	case MATCHCRITERIA_HEADER:
+	case MATCHCRITERIA_NOT_HEADER_EXISTS:
+	case MATCHCRITERIA_HEADER_EXISTS:
+		/* same page of the dialog; the predicate tells them apart */
 		return CRITERIA_HEADER;
 	case MATCHCRITERIA_AGE_GREATER_HOURS:
 		return CRITERIA_AGE_GREATER_HOURS;
@@ -1265,6 +1308,10 @@ static gint prefs_matcher_get_matching_from_criteria(gint criteria_id)
 		return MATCHCRITERIA_CC;
 	case CRITERIA_TO_OR_CC:
 		return MATCHCRITERIA_TO_OR_CC;
+	case CRITERIA_FROM_OR_SENDER:
+		return MATCHCRITERIA_FROM_OR_SENDER;
+	case CRITERIA_ANY_ADDRESS:
+		return MATCHCRITERIA_ANY_ADDRESS;
 	case CRITERIA_TAG:
 		return MATCHCRITERIA_TAG;
 	case CRITERIA_TAGGED:
@@ -1369,6 +1416,10 @@ static gint prefs_matcher_not_criteria(gint matcher_criteria)
 		return MATCHCRITERIA_NOT_CC;
 	case MATCHCRITERIA_TO_OR_CC:
 		return MATCHCRITERIA_NOT_TO_AND_NOT_CC;
+	case MATCHCRITERIA_FROM_OR_SENDER:
+		return MATCHCRITERIA_NOT_FROM_AND_NOT_SENDER;
+	case MATCHCRITERIA_ANY_ADDRESS:
+		return MATCHCRITERIA_NOT_ANY_ADDRESS;
 	case MATCHCRITERIA_TAG:
 		return MATCHCRITERIA_NOT_TAG;
 	case MATCHCRITERIA_TAGGED:
@@ -1445,6 +1496,8 @@ static gint prefs_matcher_get_pred(const gint criteria)
 	case CRITERIA_TO:
 	case CRITERIA_CC:
 	case CRITERIA_TO_OR_CC:
+	case CRITERIA_FROM_OR_SENDER:
+	case CRITERIA_ANY_ADDRESS:
 	case CRITERIA_NEWSGROUPS:
 	case CRITERIA_MESSAGEID:
 	case CRITERIA_INREPLYTO:
@@ -1482,7 +1535,30 @@ static gint prefs_matcher_get_pred(const gint criteria)
 }
 
 /*!
- *\brief	Converts the text in the selected row to a 
+ *\brief	Tell whether a header presence predicate ("exists" /
+ *		"doesn't exist") is selected
+ *
+ *		Checked on the criteria combo, not on the criteria value: a
+ *		known header name ("Subject", "From", ...) turns the "Header"
+ *		criteria into its own one (CRITERIA_SUBJECT, ...), while the
+ *		predicate combo still offers the presence predicates.
+ *
+ *\return	gboolean TRUE if a presence predicate is selected
+ */
+static gboolean prefs_matcher_header_presence_selected(void)
+{
+	gint pred;
+
+	if (gtk_combo_box_get_active(GTK_COMBO_BOX(matcher.criteria_combo))
+			!= MATCH_HEADER)
+		return FALSE;
+
+	pred = gtk_combo_box_get_active(GTK_COMBO_BOX(matcher.match_combo));
+	return (pred == PREDICATE_EXISTS || pred == PREDICATE_DOES_NOT_EXIST);
+}
+
+/*!
+ *\brief	Converts the text in the selected row to a
  *		matcher structure
  *
  *\return	MatcherProp * Newly allocated matcher structure.
@@ -1496,6 +1572,8 @@ static MatcherProp *prefs_matcher_dialog_to_matcher(void)
 	gint value_criteria = prefs_matcher_get_criteria();
 	gboolean use_regexp;
 	gboolean case_sensitive;
+	gboolean whole_word;
+	gboolean header_presence_pred;
 	const gchar *header;
 	const gchar *expr;
     	gboolean expr_to_free = FALSE;
@@ -1505,20 +1583,30 @@ static MatcherProp *prefs_matcher_dialog_to_matcher(void)
 	if (value_criteria == -1)
 		return NULL;
 
+	/* needed before the switch below: the presence predicates require no
+	 * search pattern, so the "pattern is not set" check must not fire;
+	 * a known header name has no presence criteria of its own, so the
+	 * named header is tested as a generic one */
+	header_presence_pred = prefs_matcher_header_presence_selected();
+	if (header_presence_pred)
+		value_criteria = CRITERIA_HEADER;
+	value_pred = prefs_matcher_get_pred(value_criteria);
+
 	use_regexp = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn));
 	case_sensitive = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn));
+	whole_word = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(matcher.word_checkbtn));
 
 	if (use_regexp) {
 		if (case_sensitive)
-			matchtype = MATCHTYPE_REGEXP;
+			matchtype = whole_word ? MATCHTYPE_REGEXPWORD : MATCHTYPE_REGEXP;
 		else
-			matchtype = MATCHTYPE_REGEXPCASE;
+			matchtype = whole_word ? MATCHTYPE_REGEXPCASEWORD : MATCHTYPE_REGEXPCASE;
 	}
 	else {
 		if (case_sensitive)
-			matchtype = MATCHTYPE_MATCH;
+			matchtype = whole_word ? MATCHTYPE_MATCHWORD : MATCHTYPE_MATCH;
 		else
-			matchtype = MATCHTYPE_MATCHCASE;
+			matchtype = whole_word ? MATCHTYPE_MATCHCASEWORD : MATCHTYPE_MATCHCASE;
 	}
 
 	header = NULL;
@@ -1548,6 +1636,8 @@ static MatcherProp *prefs_matcher_dialog_to_matcher(void)
 	case CRITERIA_TO:
 	case CRITERIA_CC:
 	case CRITERIA_TO_OR_CC:
+	case CRITERIA_FROM_OR_SENDER:
+	case CRITERIA_ANY_ADDRESS:
 	case CRITERIA_TAG:
 	case CRITERIA_NEWSGROUPS:
 	case CRITERIA_MESSAGEID:
@@ -1636,11 +1726,15 @@ static MatcherProp *prefs_matcher_dialog_to_matcher(void)
 		    alertpanel_error(_("Header name is not set."));
 		    return NULL;
 		}
-		
+
+		/* the presence predicates take no pattern at all */
+		if (header_presence_pred)
+			break;
+
 		if(*expr == '\0') {
 			alertpanel_error(_("Search pattern is not set."));
 			return NULL;
-		} 
+		}
 		break;
 
 	case CRITERIA_FOUND_IN_ADDRESSBOOK:
@@ -1681,8 +1775,15 @@ static MatcherProp *prefs_matcher_dialog_to_matcher(void)
 
 	criteria = prefs_matcher_get_matching_from_criteria(value_criteria);
 
-	value_pred = prefs_matcher_get_pred(value_criteria);
-	if(value_pred)
+	if (header_presence_pred) {
+		/* presence of the header, whatever its value: no match type and
+		 * no expression are stored */
+		criteria = (value_pred == PREDICATE_EXISTS) ?
+				MATCHCRITERIA_HEADER_EXISTS :
+				MATCHCRITERIA_NOT_HEADER_EXISTS;
+		matchtype = 0;
+		expr = NULL;
+	} else if(value_pred)
 		criteria = prefs_matcher_not_criteria(criteria);
 
 	matcherprop = matcherprop_new(criteria, header, matchtype,
@@ -1906,19 +2007,57 @@ static void prefs_matcher_second_criteria_sel(GtkWidget *widget,
 			prefs_matcher_enable_widget(matcher.match_label2, TRUE);
 			prefs_matcher_enable_widget(matcher.string_entry, FALSE);
 			prefs_matcher_enable_widget(matcher.case_checkbtn, FALSE);
+			prefs_matcher_enable_widget(matcher.word_checkbtn, FALSE);
 			prefs_matcher_enable_widget(matcher.regexp_checkbtn, FALSE);
 		} else {
 			prefs_matcher_enable_widget(matcher.upper_filler, TRUE);
 			prefs_matcher_enable_widget(matcher.match_label2, FALSE);
 			prefs_matcher_enable_widget(matcher.string_entry, TRUE);
 			prefs_matcher_enable_widget(matcher.case_checkbtn, TRUE);
+			prefs_matcher_enable_widget(matcher.word_checkbtn, TRUE);
 			prefs_matcher_enable_widget(matcher.regexp_checkbtn, TRUE);
 			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(
 						matcher.regexp_checkbtn), FALSE);
 			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(
 						matcher.case_checkbtn), FALSE);
+			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(
+						matcher.word_checkbtn), FALSE);
 		}
 	}
+}
+
+/*!
+ *\brief	Signal handler for the predicate combo
+ *
+ *		The header presence predicates ("exists" / "doesn't exist") test
+ *		whether the header is there at all, so no search pattern applies:
+ *		grey the pattern entry and the case/regexp toggles while one of
+ *		them is selected, and re-enable them otherwise.
+ */
+static void prefs_matcher_pred_sel(GtkWidget *widget, gpointer user_data)
+{
+	gboolean presence;
+
+	if (gtk_combo_box_get_active(GTK_COMBO_BOX(matcher.criteria_combo))
+			!= MATCH_HEADER)
+		return;
+
+	presence = prefs_matcher_header_presence_selected();
+
+	if (presence) {
+		gtk_entry_set_text(GTK_ENTRY(matcher.string_entry), "");
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(
+					matcher.regexp_checkbtn), FALSE);
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(
+					matcher.case_checkbtn), FALSE);
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(
+					matcher.word_checkbtn), FALSE);
+	}
+
+	prefs_matcher_enable_widget(matcher.string_entry, !presence);
+	prefs_matcher_enable_widget(matcher.case_checkbtn, !presence);
+	prefs_matcher_enable_widget(matcher.word_checkbtn, !presence);
+	prefs_matcher_enable_widget(matcher.regexp_checkbtn, !presence);
 }
 
 #define MATCH_COMBO_IS_ENABLED(x) (x != MATCH_ALL && x != MATCH_ABOOK && \
@@ -1991,6 +2130,8 @@ static void prefs_matcher_criteria_select(GtkWidget *widget,
 				    MATCH_COMBO_IS_ENABLED(value));
 	prefs_matcher_enable_widget(matcher.case_checkbtn,
 				    MATCH_CASE_REGEXP(value));
+	prefs_matcher_enable_widget(matcher.word_checkbtn,
+				    MATCH_CASE_REGEXP(value));
 	prefs_matcher_enable_widget(matcher.regexp_checkbtn,
 				    MATCH_CASE_REGEXP(value));
 	prefs_matcher_enable_widget(matcher.test_btn,
@@ -2039,11 +2180,12 @@ static void prefs_matcher_criteria_select(GtkWidget *widget,
 		break;
 	case MATCH_HEADER:
 		gtk_combo_box_set_active(GTK_COMBO_BOX(matcher.headers_combo), 0);
-		prefs_matcher_set_model(matcher.match_combo, matcher.model_contain);
+		prefs_matcher_set_model(matcher.match_combo, matcher.model_contain_header);
 		gtk_label_set_text(GTK_LABEL(matcher.criteria_label2), _("Name:"));
 		gtk_label_set_text(GTK_LABEL(matcher.match_label), _("Header"));
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn), FALSE);
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn), FALSE);
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.word_checkbtn), FALSE);
 		break;
 	case MATCH_LABEL:
 		gtk_combo_box_set_active(GTK_COMBO_BOX(matcher.color_optmenu), 0);
@@ -2061,6 +2203,7 @@ static void prefs_matcher_criteria_select(GtkWidget *widget,
 		gtk_label_set_text(GTK_LABEL(matcher.criteria_label2), _("in"));
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn), FALSE);
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn), FALSE);
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.word_checkbtn), FALSE);
 		prefs_matcher_second_criteria_sel(NULL, NULL);
 		break;	
 	case MATCH_SCORE:
@@ -2313,6 +2456,7 @@ static GtkWidget *prefs_matcher_list_view_create(void)
 	g_object_unref(model);	
 
 	gtk_tree_view_set_reorderable(list_view, TRUE);
+	gtkut_list_view_keep_first_row(list_view);
 	
 	selector = gtk_tree_view_get_selection(list_view);
 	gtk_tree_selection_set_mode(selector, GTK_SELECTION_BROWSE);
@@ -2375,6 +2519,8 @@ static void prefs_matcher_set_criteria(const gint criteria)
 	case CRITERIA_TO:
 	case CRITERIA_CC:
 	case CRITERIA_TO_OR_CC:
+	case CRITERIA_FROM_OR_SENDER:
+	case CRITERIA_ANY_ADDRESS:
 	case CRITERIA_NEWSGROUPS:
 	case CRITERIA_MESSAGEID:
 	case CRITERIA_INREPLYTO:
@@ -2508,6 +2654,8 @@ static gboolean prefs_matcher_selected(GtkTreeSelection *selector,
 	case MATCHCRITERIA_NOT_TO:
 	case MATCHCRITERIA_NOT_CC:
 	case MATCHCRITERIA_NOT_TO_AND_NOT_CC:
+	case MATCHCRITERIA_NOT_FROM_AND_NOT_SENDER:
+	case MATCHCRITERIA_NOT_ANY_ADDRESS:
 	case MATCHCRITERIA_NOT_TAG:
 	case MATCHCRITERIA_NOT_TAGGED:
 	case MATCHCRITERIA_NOT_NEWSGROUPS:
@@ -2534,6 +2682,8 @@ static gboolean prefs_matcher_selected(GtkTreeSelection *selector,
 	case MATCHCRITERIA_NOT_TO:
 	case MATCHCRITERIA_NOT_CC:
 	case MATCHCRITERIA_NOT_TO_AND_NOT_CC:
+	case MATCHCRITERIA_NOT_FROM_AND_NOT_SENDER:
+	case MATCHCRITERIA_NOT_ANY_ADDRESS:
 	case MATCHCRITERIA_NOT_TAG:
 	case MATCHCRITERIA_NOT_NEWSGROUPS:
 	case MATCHCRITERIA_NOT_MESSAGEID:
@@ -2549,6 +2699,8 @@ static gboolean prefs_matcher_selected(GtkTreeSelection *selector,
 	case MATCHCRITERIA_TO:
 	case MATCHCRITERIA_CC:
 	case MATCHCRITERIA_TO_OR_CC:
+	case MATCHCRITERIA_FROM_OR_SENDER:
+	case MATCHCRITERIA_ANY_ADDRESS:
 	case MATCHCRITERIA_TAG:
 	case MATCHCRITERIA_NEWSGROUPS:
 	case MATCHCRITERIA_MESSAGEID:
@@ -2659,6 +2811,14 @@ static gboolean prefs_matcher_selected(GtkTreeSelection *selector,
 		gtk_entry_set_text(GTK_ENTRY(matcher.header_entry), prop->header);
 		gtk_entry_set_text(GTK_ENTRY(matcher.string_entry), prop->expr);
 		break;
+
+	case MATCHCRITERIA_NOT_HEADER_EXISTS:
+	case MATCHCRITERIA_HEADER_EXISTS:
+		/* header name only: prop->expr is NULL here, so the pattern entry
+		 * is cleared rather than set */
+		gtk_entry_set_text(GTK_ENTRY(matcher.header_entry), prop->header);
+		gtk_entry_set_text(GTK_ENTRY(matcher.string_entry), "");
+		break;
 	}
 
 	switch(criteria) {
@@ -2667,6 +2827,8 @@ static gboolean prefs_matcher_selected(GtkTreeSelection *selector,
 	case CRITERIA_TO:
 	case CRITERIA_CC:
 	case CRITERIA_TO_OR_CC:
+	case CRITERIA_FROM_OR_SENDER:
+	case CRITERIA_ANY_ADDRESS:
 	case CRITERIA_NEWSGROUPS:
 	case CRITERIA_MESSAGEID:
 	case CRITERIA_INREPLYTO:
@@ -2679,7 +2841,14 @@ static gboolean prefs_matcher_selected(GtkTreeSelection *selector,
 	case CRITERIA_TAG:
 	case CRITERIA_TAGGED:
 	case CRITERIA_TEST:
-		gtk_combo_box_set_active(GTK_COMBO_BOX(matcher.match_combo),
+		if (prop->criteria == MATCHCRITERIA_HEADER_EXISTS ||
+		    prop->criteria == MATCHCRITERIA_NOT_HEADER_EXISTS)
+			gtk_combo_box_set_active(GTK_COMBO_BOX(matcher.match_combo),
+					prop->criteria == MATCHCRITERIA_NOT_HEADER_EXISTS ?
+							PREDICATE_DOES_NOT_EXIST :
+							PREDICATE_EXISTS);
+		else
+			gtk_combo_box_set_active(GTK_COMBO_BOX(matcher.match_combo),
 					negative_cond ? PREDICATE_DOES_NOT_CONTAIN :
 							PREDICATE_CONTAINS);
 		break;
@@ -2736,7 +2905,32 @@ static gboolean prefs_matcher_selected(GtkTreeSelection *selector,
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn), TRUE);
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn), FALSE);
 		break;
+
+	case MATCHTYPE_MATCHWORD:
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn), FALSE);
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn), TRUE);
+		break;
+
+	case MATCHTYPE_MATCHCASEWORD:
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn), FALSE);
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn), FALSE);
+		break;
+
+	case MATCHTYPE_REGEXPWORD:
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn), TRUE);
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn), TRUE);
+		break;
+
+	case MATCHTYPE_REGEXPCASEWORD:
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.regexp_checkbtn), TRUE);
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.case_checkbtn), FALSE);
+		break;
 	}
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(matcher.word_checkbtn),
+				     prop->matchtype == MATCHTYPE_MATCHWORD ||
+				     prop->matchtype == MATCHTYPE_MATCHCASEWORD ||
+				     prop->matchtype == MATCHTYPE_REGEXPWORD ||
+				     prop->matchtype == MATCHTYPE_REGEXPCASEWORD);
 
 	g_free(matcher_str);
 	return TRUE;

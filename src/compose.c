@@ -219,7 +219,8 @@ static Compose *compose_generic_new			(PrefsAccount	*account,
 						 const gchar	*to,
 						 FolderItem	*item,
 						 GList		*attach_files,
-						 GList          *listAddress );
+						 GList          *listAddress,
+						 ComposeMailtoFiles mailto_files);
 
 static Compose *compose_create			(PrefsAccount	*account,
 						 FolderItem		 *item,
@@ -255,7 +256,8 @@ static void compose_destroy			(Compose	*compose);
 
 static MailField compose_entries_set		(Compose	*compose,
 						 const gchar	*mailto,
-						 ComposeEntryType to_type);
+						 ComposeEntryType to_type,
+						 ComposeMailtoFiles mailto_files);
 static gint compose_parse_header		(Compose	*compose,
 						 MsgInfo	*msginfo);
 static gint compose_parse_manual_headers	(Compose	*compose,
@@ -902,17 +904,32 @@ static void compose_create_tags(GtkTextView *text, Compose *compose)
 Compose *compose_new(PrefsAccount *account, const gchar *mailto,
 		     GList *attach_files)
 {
-	return compose_generic_new(account, mailto, NULL, attach_files, NULL);
+	/* mailto: links from messages: attach= and insert= only when the
+	   user has re-allowed them (hidden preference) */
+	return compose_generic_new(account, mailto, NULL, attach_files, NULL,
+				   prefs_common.unsafe_mailto_attach_insert
+				   ? COMPOSE_MAILTO_FILES_ALLOW : COMPOSE_MAILTO_FILES_IGNORE);
+}
+
+Compose *compose_new_with_mailto_files(PrefsAccount *account, const gchar *mailto,
+		     GList *attach_files)
+{
+	return compose_generic_new(account, mailto, NULL, attach_files, NULL,
+				   prefs_common.unsafe_mailto_attach_insert
+				   ? COMPOSE_MAILTO_FILES_ALLOW : COMPOSE_MAILTO_FILES_ASK);
 }
 
 Compose *compose_new_with_folderitem(PrefsAccount *account, FolderItem *item, const gchar *mailto)
 {
-	return compose_generic_new(account, mailto, item, NULL, NULL);
+	return compose_generic_new(account, mailto, item, NULL, NULL,
+				   prefs_common.unsafe_mailto_attach_insert
+				   ? COMPOSE_MAILTO_FILES_ALLOW : COMPOSE_MAILTO_FILES_IGNORE);
 }
 
 Compose *compose_new_with_list( PrefsAccount *account, GList *listAddress )
 {
-	return compose_generic_new( account, NULL, NULL, NULL, listAddress );
+	return compose_generic_new( account, NULL, NULL, NULL, listAddress,
+				    COMPOSE_MAILTO_FILES_IGNORE );
 }
 
 #define SCROLL_TO_CURSOR(compose) {				\
@@ -960,7 +977,8 @@ static gchar *compose_get_save_to(Compose *compose)
 }
 
 Compose *compose_generic_new(PrefsAccount *account, const gchar *mailto, FolderItem *item,
-			     GList *attach_files, GList *listAddress )
+			     GList *attach_files, GList *listAddress,
+			     ComposeMailtoFiles mailto_files)
 {
 	Compose *compose;
 	GtkTextView *textview;
@@ -1069,7 +1087,8 @@ Compose *compose_generic_new(PrefsAccount *account, const gchar *mailto, FolderI
 
 	if (account->protocol != A_NNTP) {
 		if (mailto && *mailto != '\0') {
-			mfield = compose_entries_set(compose, mailto, COMPOSE_TO);
+			mfield = compose_entries_set(compose, mailto, COMPOSE_TO,
+						     mailto_files);
 
 		} else {
 			compose_set_folder_prefs(compose, item, TRUE);
@@ -1080,9 +1099,11 @@ Compose *compose_generic_new(PrefsAccount *account, const gchar *mailto, FolderI
 	} else {
 		if (mailto && *mailto != '\0') {
 			if (!strchr(mailto, '@'))
-				mfield = compose_entries_set(compose, mailto, COMPOSE_NEWSGROUPS);
+				mfield = compose_entries_set(compose, mailto, COMPOSE_NEWSGROUPS,
+							     mailto_files);
 			else
-				mfield = compose_entries_set(compose, mailto, COMPOSE_TO);
+				mfield = compose_entries_set(compose, mailto, COMPOSE_TO,
+							     mailto_files);
 		} else if (item && FOLDER_CLASS(item->folder) == news_get_class()) {
 			compose_entry_append(compose, item->path, COMPOSE_NEWSGROUPS, PREF_FOLDER);
 			mfield = TO_FIELD_PRESENT;
@@ -2724,23 +2745,14 @@ static void compose_entry_indicate(Compose *compose, const gchar *mailto)
 {
 	GSList *h_list;
 	GtkEntry *entry;
-	GdkColor color;
 		
 	for (h_list = compose->header_list; h_list != NULL; h_list = h_list->next) {
 		entry = GTK_ENTRY(((ComposeHeaderEntry *)h_list->data)->entry);
 		if (gtk_entry_get_text(entry) && 
 		    !g_utf8_collate(gtk_entry_get_text(entry), mailto)) {
-			/* Modify background color */
-			GTKUT_GDKRGBA_TO_GDKCOLOR(default_header_bgcolor, color);
-			gtk_widget_modify_base(
+			gtkut_widget_set_colors(
 				GTK_WIDGET(((ComposeHeaderEntry *)h_list->data)->entry),
-				GTK_STATE_NORMAL, &color);
-
-			/* Modify foreground color */
-			GTKUT_GDKRGBA_TO_GDKCOLOR(default_header_color, color);
-			gtk_widget_modify_text(
-				GTK_WIDGET(((ComposeHeaderEntry *)h_list->data)->entry),
-				GTK_STATE_NORMAL, &color);
+				&default_header_bgcolor, &default_header_color);
 		}
 	}
 }
@@ -2800,7 +2812,38 @@ void compose_toolbar_cb(gint action, gpointer data)
 	}
 }
 
-static MailField compose_entries_set(Compose *compose, const gchar *mailto, ComposeEntryType to_type)
+/* ask the user whether to use the local files a command-line mailto: URL
+   wants to attach or insert; returns TRUE to use them */
+static gboolean compose_confirm_mailto_files(const gchar *insert_file, gchar **attach)
+{
+	GString *list = g_string_new(NULL);
+	gchar *escaped, *msg;
+	gint i;
+	AlertValue val;
+
+	if (insert_file != NULL) {
+		escaped = g_markup_escape_text(insert_file, -1);
+		g_string_append_printf(list, "%s %s\n", _("insert:"), escaped);
+		g_free(escaped);
+	}
+	for (i = 0; attach != NULL && attach[i] != NULL; i++) {
+		escaped = g_markup_escape_text(attach[i], -1);
+		g_string_append_printf(list, "%s %s\n", _("attach:"), escaped);
+		g_free(escaped);
+	}
+	msg = g_strdup_printf(_("The mailto: link given on the command line "
+				"asks to use these local files:\n\n%s\n"
+				"Use them in the new message?"), list->str);
+	g_string_free(list, TRUE);
+	val = alertpanel_full(_("Local files in mailto: link"), msg,
+			      NULL, _("_Don't use"), NULL, _("_Use"), NULL, NULL,
+			      ALERTFOCUS_FIRST, FALSE, NULL, ALERT_QUESTION);
+	g_free(msg);
+	return (val & ~G_ALERTDISABLE) == G_ALERTALTERNATE;
+}
+
+static MailField compose_entries_set(Compose *compose, const gchar *mailto, ComposeEntryType to_type,
+				     ComposeMailtoFiles mailto_files)
 {
 	gchar *to = NULL;
 	gchar *cc = NULL;
@@ -2811,10 +2854,29 @@ static MailField compose_entries_set(Compose *compose, const gchar *mailto, Comp
 	gsize  len = 0;
 	gchar **attach = NULL;
  	gchar *inreplyto = NULL;
+	gchar *insert_file = NULL;
 	MailField mfield = NO_FIELD_PRESENT;
 
-	/* get mailto parts but skip from */
-	scan_mailto_url(mailto, NULL, &to, &cc, &bcc, &subject, &body, &attach, &inreplyto);
+	/* get mailto parts but skip from; when the user is to confirm the
+	   local files, get the insert path rather than the file content */
+	scan_mailto_url_full(mailto, NULL, &to, &cc, &bcc, &subject, &body, &attach,
+			     &inreplyto, mailto_files != COMPOSE_MAILTO_FILES_IGNORE,
+			     mailto_files == COMPOSE_MAILTO_FILES_ASK ? &insert_file : NULL);
+
+	if ((insert_file != NULL || attach != NULL) &&
+	    !compose_confirm_mailto_files(insert_file, attach)) {
+		g_free(insert_file);
+		insert_file = NULL;
+		g_strfreev(attach);
+		attach = NULL;
+	}
+	if (insert_file != NULL && body == NULL) {
+		if (!is_file_entry_regular(insert_file))
+			g_warning("refusing to insert '%s', not a regular file", insert_file);
+		else if (!g_file_get_contents(insert_file, &body, NULL, NULL))
+			g_warning("couldn't set insert file '%s' in body", insert_file);
+	}
+	g_free(insert_file);
 
 	if (to) {
 		compose_entry_append(compose, to, to_type, PREF_MAILTO);
@@ -3940,7 +4002,7 @@ static gboolean compose_attach_append(Compose *compose, const gchar *file,
 			gtk_tree_model_get(GTK_TREE_MODEL(store), &iter, COL_DATA, &att, -1);
 
 			if (!g_strcmp0(ainfo->file, att->file)) {
-				g_warning("file already attached");
+				alertpanel_notice("File '%s' is already attached.", ainfo->name);
 				g_auto_pointer_free(auto_ainfo);
 				return FALSE;
 			}
@@ -8475,16 +8537,9 @@ static GtkWidget *compose_account_option_menu_create(Compose *compose)
 				gtk_entry_set_text(GTK_ENTRY(from_name), from);
 			}
 			if (cur_account != compose->account) {
-				GdkColor color;
-
-				GTKUT_GDKRGBA_TO_GDKCOLOR(default_header_bgcolor, color);
-				gtk_widget_modify_base(
-					GTK_WIDGET(from_name),
-					GTK_STATE_NORMAL, &color);
-				GTKUT_GDKRGBA_TO_GDKCOLOR(default_header_color, color);
-				gtk_widget_modify_text(
-					GTK_WIDGET(from_name),
-					GTK_STATE_NORMAL, &color);
+				gtkut_widget_set_colors(GTK_WIDGET(from_name),
+						&default_header_bgcolor,
+						&default_header_color);
 			}
 		}
 		COMBOBOX_ADD(menu, name, ac->account_id);
@@ -10253,9 +10308,8 @@ static gboolean attach_button_pressed(GtkWidget *widget, GdkEventButton *event,
 		if (attach_nr_selected < 2) {
 			gtk_tree_selection_unselect_all(attach_selection);
 			attach_nr_selected = 0;
-			gtk_tree_view_get_path_at_pos(GTK_TREE_VIEW(widget),
-					event->x, event->y, &path, NULL, NULL, NULL);
-			if (path != NULL) {
+			if (gtk_tree_view_get_path_at_pos(GTK_TREE_VIEW(widget),
+					event->x, event->y, &path, NULL, NULL, NULL)) {
 				gtk_tree_selection_select_path(attach_selection, path);
 				gtk_tree_path_free(path);
 				attach_nr_selected++;
@@ -11030,7 +11084,10 @@ static void paste_text(Compose *compose, GtkWidget *entry,
 	compose->modified = TRUE;
 }
 
-static void attach_uri_list(Compose *compose, GtkSelectionData *data)
+/* Attach the local files of a text/uri-list; returns the number of files
+   attached (URIs that are not file: ones, e.g. a copied web link, are
+   ignored). */
+static gint attach_uri_list(Compose *compose, GtkSelectionData *data)
 {
 	GList *list, *tmp;
 	int att = 0;
@@ -11069,6 +11126,7 @@ static void attach_uri_list(Compose *compose, GtkSelectionData *data)
 			prefs_common.notify_pasted_attachments = FALSE;
 	}
 	list_free_strings_full(list);
+	return att;
 }
 
 int attach_image(Compose *compose, GtkSelectionData *data, const gchar *subtype)
@@ -11085,6 +11143,11 @@ int attach_image(Compose *compose, GtkSelectionData *data, const gchar *subtype)
 
 	contents = gtk_selection_data_get_data(data);
 	len = gtk_selection_data_get_length(data);
+
+	/* the subtype ends up in a file name */
+	if (subtype == NULL || *subtype == '\0' || strchr(subtype, '/') != NULL
+	    || strchr(subtype, G_DIR_SEPARATOR) != NULL)
+		return -1;
 
 	tmpf = get_tmp_file();
 	file = g_strconcat(tmpf, "-image.", subtype, NULL);
@@ -11134,47 +11197,59 @@ static void entry_paste_clipboard(Compose *compose, GtkWidget *entry,
 				  gboolean wrap, GdkAtom clip, GtkTextIter *insert_place)
 {
 	if (GTK_IS_TEXT_VIEW(entry)) {
-		GdkAtom types = gdk_atom_intern ("TARGETS", FALSE);
-		GdkAtom *targets = NULL;
-		int n_targets = 0, i;
-		gboolean paste_done = FALSE;
 		GtkClipboard *clipboard = gtk_clipboard_get(clip);
+		GdkAtom *targets = NULL;
+		gint n_targets = 0;
+		gint i;
+		gboolean paste_done = FALSE;
 
-		GtkSelectionData *contents = gtk_clipboard_wait_for_contents(
-						clipboard, types);
-
-		if (contents != NULL) {
-			gtk_selection_data_get_targets(contents, &targets, &n_targets);
-			gtk_selection_data_free(contents);
+		/* Choose from the names of the offered formats and fetch only the
+		   chosen one. Local files are attached; otherwise text wins, as
+		   this is a text editor (a spreadsheet offers pictures of the
+		   copied cells along with their text); an image is attached only
+		   when no text is offered. Anything that cannot be attached falls
+		   back to pasting the text. */
+		if (!gtk_clipboard_wait_for_targets(clipboard, &targets, &n_targets)) {
+			targets = NULL;
+			n_targets = 0;
 		}
 
-		for (i = 0; i < n_targets; i++) {
-			GdkAtom atom = targets[i];
-			gchar *atom_type = gdk_atom_name(atom);
+		if (n_targets > 0 && gtk_targets_include_uri(targets, n_targets)) {
+			GtkSelectionData *data = gtk_clipboard_wait_for_contents(
+					clipboard, gdk_atom_intern_static_string("text/uri-list"));
 
-			if (atom_type != NULL && strchr(atom_type, '/')) {
-				GtkSelectionData *data = gtk_clipboard_wait_for_contents(
-						clipboard, atom);
-				debug_print("got contents of type %s\n", atom_type);
-				if (!strcmp(atom_type, "text/plain")) {
-					/* let the default text handler handle it */
-                    break;
-				} else if (!strcmp(atom_type, "text/uri-list")) {
-					attach_uri_list(compose, data);
-
-					paste_done = TRUE;
-					break;
-				} else if (!strncmp(atom_type, "image/", strlen("image/"))) {
-					gchar *subtype = g_strdup((gchar *)(strstr(atom_type, "/")+1));
-					debug_print("image of type %s\n", subtype);
-					attach_image(compose, data, subtype);
-					g_free(subtype);
-
-					paste_done = TRUE;
-					break;
-				}
+			if (data != NULL) {
+				paste_done = (attach_uri_list(compose, data) > 0);
+				gtk_selection_data_free(data);
 			}
 		}
+
+		if (!paste_done && n_targets > 0
+		    && !gtk_targets_include_text(targets, n_targets)) {
+			for (i = 0; i < n_targets && !paste_done; i++) {
+				gchar *atom_type = gdk_atom_name(targets[i]);
+				gchar *subtype;
+				GtkSelectionData *data;
+
+				if (atom_type == NULL
+				    || strncmp(atom_type, "image/", strlen("image/"))) {
+					g_free(atom_type);
+					continue;
+				}
+				/* "image/svg+xml;windows_formatname=..." -> "svg+xml" */
+				subtype = g_strdup(atom_type + strlen("image/"));
+				subtype[strcspn(subtype, "; \t")] = '\0';
+				debug_print("image of type %s (%s)\n", subtype, atom_type);
+				data = gtk_clipboard_wait_for_contents(clipboard, targets[i]);
+				if (data != NULL) {
+					paste_done = (attach_image(compose, data, subtype) == 0);
+					gtk_selection_data_free(data);
+				}
+				g_free(subtype);
+				g_free(atom_type);
+			}
+		}
+
 		if (!paste_done) {
 			gchar *def_text = gtk_clipboard_wait_for_text(clipboard);
 			paste_text(compose, entry, wrap, clip,
@@ -12052,8 +12127,7 @@ static gboolean compose_headerentry_button_clicked_cb (GtkWidget *button,
 {
 	if (strlen(gtk_entry_get_text(GTK_ENTRY(headerentry->entry))) != 0) {
 		gtk_entry_set_text(GTK_ENTRY(headerentry->entry), "");
-		gtk_widget_modify_base(GTK_WIDGET(headerentry->entry), GTK_STATE_NORMAL, NULL);
-		gtk_widget_modify_text(GTK_WIDGET(headerentry->entry), GTK_STATE_NORMAL, NULL);
+		gtkut_widget_set_colors(GTK_WIDGET(headerentry->entry), NULL, NULL);
 	} else if ((g_slist_length(headerentry->compose->header_list) > 0) &&
 		   ((headerentry->headernum + 1) != headerentry->compose->header_nextrow)) {
 		gtk_widget_destroy(headerentry->combo);

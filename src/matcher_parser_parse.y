@@ -325,6 +325,8 @@ int matcher_parserwrap(void)
 %token MATCHER_NOT_FORWARDED  MATCHER_SUBJECT  MATCHER_NOT_SUBJECT
 %token MATCHER_FROM  MATCHER_NOT_FROM  MATCHER_TO  MATCHER_NOT_TO
 %token MATCHER_CC  MATCHER_NOT_CC  MATCHER_TO_OR_CC  MATCHER_NOT_TO_AND_NOT_CC
+%token MATCHER_FROM_OR_SENDER  MATCHER_NOT_FROM_AND_NOT_SENDER
+%token MATCHER_ANY_ADDRESS  MATCHER_NOT_ANY_ADDRESS
 %token MATCHER_AGE_GREATER  MATCHER_AGE_LOWER  MATCHER_NEWSGROUPS
 %token MATCHER_AGE_GREATER_HOURS  MATCHER_AGE_LOWER_HOURS
 %token MATCHER_DATE_AFTER  MATCHER_DATE_BEFORE
@@ -332,11 +334,14 @@ int matcher_parserwrap(void)
 %token MATCHER_MESSAGEID MATCHER_NOT_MESSAGEID
 %token MATCHER_REFERENCES  MATCHER_NOT_REFERENCES  MATCHER_SCORE_GREATER
 %token MATCHER_SCORE_LOWER  MATCHER_HEADER  MATCHER_NOT_HEADER
+%token MATCHER_HEADER_EXISTS  MATCHER_NOT_HEADER_EXISTS
 %token MATCHER_HEADERS_PART  MATCHER_NOT_HEADERS_PART  MATCHER_MESSAGE
 %token MATCHER_HEADERS_CONT  MATCHER_NOT_HEADERS_CONT
 %token MATCHER_NOT_MESSAGE  MATCHER_BODY_PART  MATCHER_NOT_BODY_PART
 %token MATCHER_TEST  MATCHER_NOT_TEST  MATCHER_MATCHCASE  MATCHER_MATCH
 %token MATCHER_REGEXPCASE  MATCHER_REGEXP  MATCHER_SCORE  MATCHER_MOVE
+%token MATCHER_MATCHCASEWORD  MATCHER_MATCHWORD
+%token MATCHER_REGEXPCASEWORD  MATCHER_REGEXPWORD
 %token MATCHER_FOUND_IN_ADDRESSBOOK MATCHER_NOT_FOUND_IN_ADDRESSBOOK MATCHER_IN
 %token MATCHER_COPY  MATCHER_DELETE  MATCHER_MARK  MATCHER_UNMARK
 %token MATCHER_LOCK MATCHER_UNLOCK
@@ -587,6 +592,22 @@ MATCHER_MATCHCASE
 | MATCHER_REGEXP
 {
 	match_type = MATCHTYPE_REGEXP;
+}
+| MATCHER_MATCHCASEWORD
+{
+	match_type = MATCHTYPE_MATCHCASEWORD;
+}
+| MATCHER_MATCHWORD
+{
+	match_type = MATCHTYPE_MATCHWORD;
+}
+| MATCHER_REGEXPCASEWORD
+{
+	match_type = MATCHTYPE_REGEXPCASEWORD;
+}
+| MATCHER_REGEXPWORD
+{
+	match_type = MATCHTYPE_REGEXPWORD;
 }
 ;
 
@@ -923,6 +944,42 @@ MATCHER_ALL
 	expr = $3;
 	prop = matcherprop_new(criteria, NULL, match_type, expr, 0);
 }
+| MATCHER_FROM_OR_SENDER match_type MATCHER_STRING
+{
+	gint criteria = 0;
+	gchar *expr = NULL;
+
+	criteria = MATCHCRITERIA_FROM_OR_SENDER;
+	expr = $3;
+	prop = matcherprop_new(criteria, NULL, match_type, expr, 0);
+}
+| MATCHER_NOT_FROM_AND_NOT_SENDER match_type MATCHER_STRING
+{
+	gint criteria = 0;
+	gchar *expr = NULL;
+
+	criteria = MATCHCRITERIA_NOT_FROM_AND_NOT_SENDER;
+	expr = $3;
+	prop = matcherprop_new(criteria, NULL, match_type, expr, 0);
+}
+| MATCHER_ANY_ADDRESS match_type MATCHER_STRING
+{
+	gint criteria = 0;
+	gchar *expr = NULL;
+
+	criteria = MATCHCRITERIA_ANY_ADDRESS;
+	expr = $3;
+	prop = matcherprop_new(criteria, NULL, match_type, expr, 0);
+}
+| MATCHER_NOT_ANY_ADDRESS match_type MATCHER_STRING
+{
+	gint criteria = 0;
+	gchar *expr = NULL;
+
+	criteria = MATCHCRITERIA_NOT_ANY_ADDRESS;
+	expr = $3;
+	prop = matcherprop_new(criteria, NULL, match_type, expr, 0);
+}
 | MATCHER_TAG match_type MATCHER_STRING
 {
 	gint criteria = 0;
@@ -1161,6 +1218,22 @@ MATCHER_ALL
 	expr = $2;
 	prop = matcherprop_new(criteria, header, match_type, expr, 0);
 	g_free(header);
+}
+| MATCHER_HEADER_EXISTS MATCHER_STRING
+{
+	gint criteria = 0;
+
+	matcher_is_fast = FALSE;
+	criteria = MATCHCRITERIA_HEADER_EXISTS;
+	prop = matcherprop_new(criteria, $2, 0, NULL, 0);
+}
+| MATCHER_NOT_HEADER_EXISTS MATCHER_STRING
+{
+	gint criteria = 0;
+
+	matcher_is_fast = FALSE;
+	criteria = MATCHCRITERIA_NOT_HEADER_EXISTS;
+	prop = matcherprop_new(criteria, $2, 0, NULL, 0);
 }
 | MATCHER_HEADERS_PART match_type MATCHER_STRING
 {

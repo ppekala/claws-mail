@@ -232,7 +232,7 @@ MimeInfo *tnef_parse_rtf(TNEFStruct *tnef, variableLength *tmp_var)
 {
 	variableLength buf;
 	MimeInfo *info = NULL;
-	buf.data = DecompressRTF(tmp_var, &(buf.size));
+	buf.data = tnef_decompress_rtf(tmp_var, &(buf.size));
 	if (buf.data) {
 		info = tnef_dump_file("message.rtf", buf.data, buf.size);
 		free(buf.data);
@@ -283,6 +283,12 @@ MimeInfo *tnef_parse_vcard(TNEFStruct *tnef)
 	sub_info->encoding_type = ENC_BINARY;
 	return sub_info;
 }
+
+/* a TNEF attachment holding TNEF is parsed in turn: bound the nesting
+   (each level keeps its data while the deeper ones are parsed). Kept per
+   thread, as a message can be scanned outside the main thread. */
+#define TNEF_MAX_DEPTH 8
+static GPrivate tnef_depth = G_PRIVATE_INIT(NULL);
 
 static gboolean tnef_parse (MimeParser *parser, MimeInfo *mimeinfo)
 {
@@ -354,10 +360,14 @@ static gboolean tnef_parse (MimeParser *parser, MimeInfo *mimeinfo)
 	sub_info = NULL;
 
 	tmp_var = MAPIFindUserProp(&(tnef->MapiProperties), PROP_TAG(PT_STRING8,0x24));
-	if (tmp_var != MAPI_UNDEFINED) {
-		if (!cal_done && strcmp(tmp_var->data, "IPM.Appointment") == 0) {
+	if (tmp_var != MAPI_UNDEFINED && tmp_var->data != NULL && tmp_var->size > 0) {
+		/* not NUL-terminated */
+		gchar *value = g_strndup(tmp_var->data, tmp_var->size);
+
+		if (!cal_done && strcmp(value, "IPM.Appointment") == 0) {
 			sub_info = tnef_parse_vcal(tnef);
 		}
+		g_free(value);
 	}
 	
 	if (sub_info)
@@ -376,8 +386,8 @@ static gboolean tnef_parse (MimeParser *parser, MimeInfo *mimeinfo)
 		if (tmp_var == MAPI_UNDEFINED)
 			tmp_var = &(att->Title);
 
-		if (tmp_var->data)
-			filename = g_strdup(tmp_var->data);
+		if (tmp_var->data && tmp_var->size > 0)
+			filename = g_strndup(tmp_var->data, tmp_var->size);
 		
 		tmp_var = MAPIFindProperty(&(att->MAPI), PROP_TAG(PT_OBJECT, PR_ATTACH_DATA_OBJ));
 		if (tmp_var == MAPI_UNDEFINED)
@@ -387,6 +397,16 @@ static gboolean tnef_parse (MimeParser *parser, MimeInfo *mimeinfo)
 			is_object = FALSE;
 		}
 		
+		/* an embedded object starts with a 16-byte GUID; the
+		   attachment may also carry no data at all */
+		if (tmp_var->data == NULL ||
+		    tmp_var->size < (is_object ? 16:0)) {
+			debug_print("TNEF attachment without (enough) data\n");
+			g_free(filename);
+			att = att->next;
+			continue;
+		}
+
 		sub_info = tnef_dump_file(filename, 
 			tmp_var->data + (is_object ? 16:0), 
 			tmp_var->size - (is_object ? 16:0));
@@ -394,11 +414,21 @@ static gboolean tnef_parse (MimeParser *parser, MimeInfo *mimeinfo)
 		if (sub_info)
 			g_node_append(mimeinfo->node, sub_info->node);
 	
-		memcpy(&signature, tmp_var->data+(is_object ? 16:0), sizeof(DWORD));
+		if (sub_info && tmp_var->size - (is_object ? 16:0) >= sizeof(DWORD)) {
+			memcpy(&signature, tmp_var->data+(is_object ? 16:0), sizeof(DWORD));
 
-		if (TNEFCheckForSignature(signature) == 0) {
-			debug_print("that's TNEF stuff, process it\n");
-			tnef_parse(parser, sub_info);
+			if (TNEFCheckForSignature(signature) == 0) {
+				gint depth = GPOINTER_TO_INT(g_private_get(&tnef_depth));
+
+				if (depth < TNEF_MAX_DEPTH) {
+					debug_print("that's TNEF stuff, process it\n");
+					g_private_set(&tnef_depth, GINT_TO_POINTER(depth + 1));
+					tnef_parse(parser, sub_info);
+					g_private_set(&tnef_depth, GINT_TO_POINTER(depth));
+				} else {
+					debug_print("TNEF nested too deep, kept as an attachment\n");
+				}
+			}
 		}
 
 		sub_info = NULL;

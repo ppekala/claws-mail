@@ -394,6 +394,17 @@ gint scan_mailto_url			(const gchar	*mailto,
 					 gchar	       **body,
 					 gchar	       ***attach,
 					 gchar	       **inreplyto);
+gint scan_mailto_url_full		(const gchar	*mailto,
+					 gchar	       **from,
+					 gchar	       **to,
+					 gchar	       **cc,
+					 gchar	       **bcc,
+					 gchar	       **subject,
+					 gchar	       **body,
+					 gchar	       ***attach,
+					 gchar	       **inreplyto,
+					 gboolean	 allow_local_files,
+					 gchar	       **insert_file);
 
 /* return static strings */
 const gchar *get_home_dir		(void);
@@ -452,6 +463,10 @@ char *fgets_crlf(char *buf, int size, FILE *stream);
 gint execute_command_line	(const gchar	*cmdline,
 				 gboolean	 async,
 				 const gchar	*working_directory);
+gint execute_command_line_with_args	(const gchar	*cmdline,
+					 const gchar	**args,
+					 gboolean	 async,
+					 const gchar	*working_directory);
 gchar *get_command_output	(const gchar	*cmdline);
 FILE *get_command_output_stream	(const gchar	*cmdline);
 

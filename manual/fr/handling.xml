@@ -74,7 +74,13 @@
 	de quelle règle fait quoi. La condition est une expression définissant
 	ce que Claws Mail doit vérifier lors du tri des messages, comme par
 	exemple 'to matchcase claws-mail-users', qui signifie "Message envoyé à
-	une adresse contenant claws-mail-users". Vous pouvez facilement définir
+	une adresse contenant claws-mail-users". Outre les en-têtes simples, la
+	liste des en-têtes de la boîte de dialogue <quote>Définir...</quote>
+	propose <quote>To or Cc</quote>, <quote>From or Sender</quote>
+	(l'en-tête From ou l'en-tête Sender) et <quote>Any address</quote>
+	(From, Sender, To ou Cc), les deux derniers s'écrivant
+	<literal>from_or_sender</literal> et <literal>any_address</literal> dans
+	une condition. Vous pouvez facilement définir
 	des conditions sans vous souvenir de la syntaxe, en cliquant sur le
 	bouton <quote>Définir...</quote> à droite du champ. La dernière partie
 	d'une règle est l'action, qui dit à Claws Mail ce qu'il doit faire
@@ -83,6 +89,43 @@
 	'move #mh/Mailbox/Amis' déplace le message dans votre sous-dossier 'Amis'.
 	Ici aussi, un bouton <quote>Définir...</quote> vous aidera à écrire
 	l'action.
+    </para>
+    <para>
+	La condition <quote>test</quote> (vraie lorsque la commande se termine
+	avec le code 0) et l'action <quote>execute</quote> lancent une commande
+	shell dans laquelle les symboles suivants sont remplacés par des
+	données du message&nbsp;: <literal>%s</literal> sujet,
+	<literal>%f</literal> expéditeur (From), <literal>%t</literal>
+	destinataires (To), <literal>%c</literal> copie (Cc),
+	<literal>%d</literal> date, <literal>%i</literal> Message-ID,
+	<literal>%n</literal> groupes de discussion (Newsgroups),
+	<literal>%r</literal> In-Reply-To, <literal>%F</literal> le fichier
+	contenant le message, et <literal>%%</literal> un
+	<literal>%</literal>. Ces valeurs viennent de l'expéditeur&nbsp;; chacune
+	est donc insérée avec tout caractère autre qu'une lettre, un chiffre
+	ou <literal>/</literal> précédé d'une barre oblique inverse, ce qui en
+	fait un seul mot inerte de la commande. Ne placez pas ces symboles
+	entre guillemets&nbsp;: dans <literal>'%s'</literal> ou
+	<literal>"%s"</literal>, le shell ne retire plus les barres obliques
+	inverses, la valeur est altérée, et entre apostrophes un expéditeur
+	peut fermer la citation et ajouter ses propres commandes.
+    </para>
+    <para>
+	Une condition portant sur un en-tête peut tester la seule présence de
+	cet en-tête, au lieu de tester sa valeur&nbsp;: choisissez
+	<quote>existe</quote> ou <quote>n'existe pas</quote> dans la boîte de
+	dialogue <quote>Définir...</quote>, ce qui écrit
+	<quote>header_exists X-Spam-Flag</quote> dans la condition. Aucun motif
+	de recherche n'intervient&nbsp;: un en-tête présent mais dont la valeur est
+	vide est donc bien considéré comme présent.
+    </para>
+    <para>
+	L'option <quote>Mot entier</quote> de la boîte de dialogue
+	<quote>Définir...</quote> ne fait correspondre le motif qu'à un mot
+	entier. Un mot est composé de lettres et de chiffres, ainsi que des
+	caractères indiqués dans la préférence cachée
+	<literal>filtering_word_extra_chars</literal> (<quote>_</quote> par
+	défaut), voir <xref linkend="adv_hidden"/>.
     </para>
     <para>
 	Règles de filtrage spécifiques à un compte&nbsp;: il est possible de 
@@ -123,6 +166,51 @@
 	de la liste (ou par glisser-déposer).
     </para>
     <para>
+	Au-dessus de la liste des règles se trouve une barre de recherche, qui
+	permet de retrouver une règle dans une longue liste. La liste déroulante
+	située à sa droite choisit ce sur quoi porte la recherche&nbsp;:
+	<quote>Quelconque</quote> (par défaut), <quote>Nom</quote>,
+	<quote>Compte</quote> ou <quote>Règle</quote>. Par défaut, la recherche
+	porte sur une sous-chaîne, sans distinction de casse (voir les options
+	ci-dessous), et la règle correspondante suivante est sélectionnée au fur
+	et à mesure de la saisie. Appuyez sur
+	<option>Entrée</option> ou <option>Ctrl+g</option> pour passer à la
+	correspondance suivante, et sur <option>Maj+Ctrl+g</option> pour revenir
+	à la précédente&nbsp;; les deux boutons fléchés situés à droite de la
+	barre font de même à la souris. La recherche reprend au début de la liste
+	lorsque la fin est atteinte. L'étiquette située entre le champ de saisie
+	et les flèches indique la position de la règle sélectionnée parmi les
+	correspondances ainsi que leur nombre total, par exemple
+	<quote>3/12</quote>, ou <quote>Aucune correspondance</quote> lorsque rien
+	ne correspond. Lorsque quelque chose correspond, le champ de saisie prend
+	les couleurs des préférences cachées
+	<literal>filtering_search_active_color</literal> et
+	<literal>filtering_search_active_bgcolor</literal> (jaune clair par
+	défaut), voir <xref linkend="adv_hidden"/>. Saisir du texte
+	alors que la liste des règles est active déplace la saisie vers la barre
+	de recherche et y démarre la recherche.
+    </para>
+    <para>
+	La liste déroulante de la barre de recherche contient aussi les options
+	de recherche, que l'on coche ou décoche en les choisissant&nbsp;:
+	<quote>Sensible à la casse</quote>, <quote>Expression
+	régulière</quote> (une expression régulière étendue, comme dans les
+	conditions&nbsp;; une expression invalide donne au champ de saisie une
+	teinte rouge clair par défaut et remplace son icône de recherche par une
+	icône d'avertissement, dont l'infobulle le signale) et
+	<quote>Mot entier</quote> (le texte ne
+	doit être touché ni par une lettre, ni par un chiffre, ni par l'un des
+	caractères de la préférence cachée
+	<quote>filtering_word_extra_chars</quote>, comme pour l'option
+	<quote>Mot entier</quote> des conditions). Lorsque l'option
+	<quote>Mémoriser la recherche</quote> n'est pas cochée (par défaut), le
+	texte recherché est effacé à la fermeture du dialogue. Lorsqu'elle est
+	cochée, le texte est conservé, et la recherche est relancée à la
+	réouverture du dialogue. Ce sur quoi porte la recherche
+	et les options de recherche sont conservés au redémarrage de Claws
+	Mail.
+    </para>
+    <para>
 	Il existe aussi une méthode rapide de création de règles de filtrage en
 	se basant sur le message actuellement sélectionné. Après avoir
 	sélectionné un message pour lequel vous voulez créer une règle,
@@ -136,6 +224,33 @@
 	lequel sera le mieux adapté. En général, <quote>avec De</quote> est
 	utile pour vos contacts réguliers et personnels, et <quote>avec À</quote>
 	est utile pour séparer les messages que vous recevez sur différents comptes.
+    </para>
+    <para>
+	Plusieurs règles peuvent être sélectionnées à la fois dans la liste des
+	règles, avec <option>Ctrl</option>+clic et <option>Maj</option>+clic.
+	Les boutons de déplacement des règles, ainsi que le glisser-déposer,
+	déplacent alors toute la sélection d'un seul bloc, en conservant l'ordre
+	des règles. Dans le menu ouvert par un clic droit sur la liste,
+	<quote>Supprimer</quote>, <quote>Dupliquer</quote>,
+	<quote>Activer</quote> et <quote>Désactiver</quote> s'appliquent à
+	toutes les règles sélectionnées. Tant que plusieurs règles sont
+	sélectionnées, les champs servant à modifier une règle sont désactivés.
+    </para>
+    <para>
+	Les règles peuvent aussi être copiées ou déplacées vers une autre liste
+	de règles, par exemple des règles de filtrage vers les règles de
+	traitement d'un dossier&nbsp;: le menu ouvert par un clic droit sur la
+	liste propose <quote>Couper</quote>, <quote>Copier</quote> et
+	<quote>Coller</quote>, également accessibles avec
+	<option>Ctrl+x</option>, <option>Ctrl+c</option> et
+	<option>Ctrl+v</option> lorsque la liste a le focus. Les règles copiées
+	sont conservées jusqu'à la fermeture de Claws Mail, et peuvent donc être
+	collées dans une liste ouverte plus tard. Les règles collées sont
+	insérées après la dernière règle sélectionnée, ou à la fin de la liste
+	si aucune règle n'est sélectionnée. Les règles coupées ne sont retirées
+	de leur liste qu'une fois collées, et lorsque le dialogue où elles ont
+	été collées a été fermé avec <quote>OK</quote>&nbsp;; jusque-là, rien
+	n'est perdu.
     </para>
   </section>
   <section id="handling_searching">

@@ -98,7 +98,13 @@
 	retrieved, (see paragraph below). The condition format is an expression
 	defining what Claws Mail should look for when filtering mail, for
 	example: <quote>to matchcase claws-mail-users</quote> is for messages
-	sent to any address containing <quote>claws-mail-users</quote>. You can
+	sent to any address containing <quote>claws-mail-users</quote>. Besides
+	single headers, the header list of the <quote>Define...</quote>
+	dialogue offers <quote>To or Cc</quote>, <quote>From or Sender</quote>
+	(the From or the Sender header) and <quote>Any address</quote> (From,
+	Sender, To or Cc), the last two written
+	<literal>from_or_sender</literal> and <literal>any_address</literal> in
+	a condition. You can
 	easily define conditions by clicking the <quote>Define...</quote> button
 	at the right of the field. The last part of a filtering rule is the
 	action, which instructs Claws Mail what to do with mail matching
@@ -107,6 +113,39 @@
 	<quote>move #mh/Mailbox/inbox/Friends</quote> moves the mail to your
 	<quote>Friends</quote> subfolder. Here, too, a <quote>Define...</quote>
 	button is available to help you define the action to take.
+    </para>
+    <para>
+	The <quote>test</quote> condition (true when the command exits with
+	status 0) and the <quote>execute</quote> action run a shell command, in
+	which the following symbols are replaced with data from the message:
+	<literal>%s</literal> subject, <literal>%f</literal> From,
+	<literal>%t</literal> To, <literal>%c</literal> Cc,
+	<literal>%d</literal> date, <literal>%i</literal> Message-ID,
+	<literal>%n</literal> Newsgroups, <literal>%r</literal> In-Reply-To,
+	<literal>%F</literal> the file holding the message, and
+	<literal>%%</literal> a literal <literal>%</literal>. These values come
+	from the sender, so each of them is inserted with every character
+	that is not a letter, a digit or <literal>/</literal> escaped by a
+	backslash, which makes it a single, inert word of the command. Do not
+	put the symbols inside quotes: within <literal>'%s'</literal> or
+	<literal>"%s"</literal> the backslashes are no longer removed by the
+	shell, the value is altered, and inside single quotes a sender can end
+	the quoting and add commands of their own.
+    </para>
+    <para>
+	A condition on a header can test whether that header is present at all,
+	instead of testing its value: choose <quote>exists</quote> or
+	<quote>doesn't exist</quote> in the <quote>Define...</quote> dialogue,
+	which writes <quote>header_exists X-Spam-Flag</quote> in the condition.
+	No search pattern is involved, so a header that is present but has an
+	empty value still counts as present.
+    </para>
+    <para>
+	The <quote>Whole word match</quote> option of the
+	<quote>Define...</quote> dialogue makes the pattern match only as a
+	whole word. A word is made of letters and digits, plus the characters
+	listed in the <literal>filtering_word_extra_chars</literal> hidden
+	preference (<quote>_</quote> by default), see <xref linkend="adv_hidden"/>.
     </para>
     <para>
 	Filtering rules can be assigned to a single, specific account. To do
@@ -135,6 +174,42 @@
 	also be reordered by drag 'n' drop.
     </para>
     <para>
+	Above the rules list there is a search bar, which helps to find a rule in
+	a long list. The combo box at its right selects what is searched:
+	<quote>Any</quote> (the default), <quote>Name</quote>,
+	<quote>Account</quote> or <quote>Rule</quote>. By default, matching is a
+	case-insensitive substring search (see the options below), and the next
+	matching rule is selected as you type. Press <option>Enter</option> or <option>Ctrl+g</option> to
+	jump to the following match, and <option>Shift+Ctrl+g</option> to jump to
+	the previous one; the two arrow buttons at the right of the bar do the
+	same with the mouse. The search wraps around at the end of the list. The
+	label between the entry and the arrows shows the position of the selected
+	rule among the matches and their total, for example <quote>3/12</quote>,
+	or <quote>No match</quote> when nothing matches. When something matches,
+	the entry is tinted with the colors of the
+	<literal>filtering_search_active_color</literal> and
+	<literal>filtering_search_active_bgcolor</literal> hidden preferences
+	(pale yellow by default), see <xref linkend="adv_hidden"/>.
+	Typing while the rules list has the focus moves the focus to the search
+	bar and starts the search there.
+    </para>
+    <para>
+	The combo box of the search bar also holds the search options, which are
+	toggled by choosing them: <quote>Case sensitive</quote>,
+	<quote>Regular expression</quote> (an extended regular expression, as in
+	the conditions; an invalid one tints the entry pale red by default and
+	replaces its search icon with a warning icon, whose tooltip says so),
+	and <quote>Whole word match</quote> (the text must not be touched by a letter,
+	a digit or one of the characters of the
+	<quote>filtering_word_extra_chars</quote> hidden preference, as for the
+	<quote>Whole word match</quote> option of the conditions). With
+	<quote>Remember search</quote> not checked (the default), the search
+	text is cleared when the dialogue is closed. When it is checked, the
+	text is kept, and the search runs again when the dialogue is opened
+	again. What is searched and the search options are kept when Claws Mail
+	is restarted.
+    </para>
+    <para>
 	There is also a quick method of creating filtering rules based on the
 	selected message. After selecting a mail of the type you want to filter,
 	choose <quote>Create filter rule...</quote> from the
@@ -148,6 +223,30 @@
 	<quote>by From</quote> is nice to sort out your regular contacts' mails,
 	whereas <quote>by To</quote> is more useful to sort mails sent to your
 	different accounts.
+    </para>
+    <para>
+	Several rules can be selected at once in the rules list, with
+	<option>Ctrl</option>+click and <option>Shift</option>+click. The
+	buttons that move rules, and drag 'n' drop, then move the whole
+	selection as one block, keeping the order of the rules. In the menu
+	opened by a right-click on the list, <quote>Delete</quote>,
+	<quote>Duplicate</quote>, <quote>Enable</quote> and
+	<quote>Disable</quote> apply to all the selected rules. While more than
+	one rule is selected, the fields used to edit a rule are disabled.
+    </para>
+    <para>
+	Rules can also be copied or moved to another list of rules, for example
+	from the filtering rules to the processing rules of a folder: the
+	right-click menu of the rules list offers <quote>Cut</quote>,
+	<quote>Copy</quote> and <quote>Paste</quote>, also available with
+	<option>Ctrl+x</option>, <option>Ctrl+c</option> and
+	<option>Ctrl+v</option> while the list has the focus. The copied rules
+	are kept until Claws Mail exits, so they can be pasted into a list opened
+	later. Pasted rules are inserted after the last selected rule, or at the
+	end of the list when no rule is selected. Cut rules are only removed from
+	their list once they have been pasted and the dialogue where they were
+	pasted has been closed with <quote>OK</quote>; until then, nothing is
+	lost.
     </para>
   </section>
 

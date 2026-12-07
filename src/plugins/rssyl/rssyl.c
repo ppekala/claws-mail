@@ -45,6 +45,7 @@
 #include "rssyl_deleted.h"
 #include "rssyl_gtk.h"
 #include "rssyl_feed.h"
+#include "rssyl_feed_props.h"
 #include "rssyl_prefs.h"
 #include "rssyl_subscribe.h"
 #include "rssyl_update_feed.h"
@@ -142,6 +143,7 @@ void rssyl_init(void)
 	folder_register_class(rssyl_folder_get_class());
 
 	rssyl_gtk_init();
+	rssyl_feed_props_init();
 	rssyl_make_rc_dir();
 
 	rssyl_prefs_init();
@@ -168,6 +170,7 @@ void rssyl_done(void)
 	prefs_toolbar_unregister_plugin_item(TOOLBAR_MAIN, PLUGIN_NAME, _("Refresh all feeds"));
 
 	rssyl_prefs_done();
+	rssyl_feed_props_done();
 	rssyl_gtk_done();
 
 	if (!claws_is_exiting())
@@ -627,24 +630,28 @@ static gint rssyl_rename_folder(Folder *folder, FolderItem *item,
 	basenewpath = g_strdelimit(g_strdup(name), G_DIR_SEPARATOR_S, '_');
 	newpath = g_strconcat(dirname, G_DIR_SEPARATOR_S, basenewpath, NULL);
 	g_free(dirname);
-	g_free(basenewpath);
 
 	if (g_rename(oldpath, newpath) < 0) {
 		FILE_OP_ERROR(oldpath, "rename");
 		g_free(oldpath);
 		g_free(newpath);
+		g_free(basenewpath);
 		return -1;
 	}
 
 	g_free(oldpath);
 	g_free(newpath);
 
+	/* the item's path is the directory just renamed: the name with its
+	   separators replaced, not the name itself (a feed's title, which
+	   could otherwise point the folder outside the RSSyl directory) */
 	if (strchr(item->path, G_DIR_SEPARATOR) != NULL) {
 		dirname = g_path_get_dirname(item->path);
-		utf8newpath = g_strconcat(dirname, G_DIR_SEPARATOR_S, name, NULL);
+		utf8newpath = g_strconcat(dirname, G_DIR_SEPARATOR_S, basenewpath, NULL);
 		g_free(dirname);
 	} else
-		utf8newpath = g_strdup(name);
+		utf8newpath = g_strdup(basenewpath);
+	g_free(basenewpath);
 
 	g_free(item->name);
 	item->name = g_strdup(name);

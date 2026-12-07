@@ -215,7 +215,7 @@ int container_linux::pt_to_px( int pt ) const
 	GdkScreen* screen = gdk_screen_get_default();
 	double dpi = gdk_screen_get_resolution(screen);
 
-	return (int) ((double) pt * dpi / 72.0);
+	return litehtml::clamp_to_int((double) pt * dpi / 72.0);
 }
 
 /*
@@ -302,6 +302,14 @@ void container_linux::load_image( const char* src, const char* baseurl, bool red
 		} else {
 			if (!lh_prefs_get()->enable_remote_content) {
 				debug_print("blocking download of image from '%s'\n", src);
+				unlock_images_cache();
+				return;
+			}
+			/* remote content is http(s): never a local file (file:,
+			   a path, a device such as /dev/zero) nor another scheme */
+			if (g_ascii_strncasecmp(url.c_str(), "http://", 7) &&
+			    g_ascii_strncasecmp(url.c_str(), "https://", 8)) {
+				debug_print("not loading image '%s': not an http(s) URL\n", url.c_str());
 				unlock_images_cache();
 				return;
 			}

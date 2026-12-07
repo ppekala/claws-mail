@@ -1834,6 +1834,10 @@ static gchar *mimeview_get_filename_for_part(MimeInfo *partinfo,
 	}
 	
 	subst_for_filename(filename);
+	/* no hidden files (e.g. .vimrc when saving to the home folder),
+	   "." or ".." from names the sender chose */
+	if (filename[0] == '.')
+		filename[0] = '_';
 
 	fullname = g_strconcat
 		(basedir, G_DIR_SEPARATOR_S, (g_path_is_absolute(filename))
@@ -1872,7 +1876,7 @@ static gint mimeview_write_part(const gchar *filename,
 		else 
 			tmp = g_strdup(filename);
 		
-		res = g_strdup_printf(_("Overwrite existing file '%s'?"),
+		res = g_markup_printf_escaped(_("Overwrite existing file '%s'?"),
 				      tmp);
 		g_free(tmp);
 		aval = alertpanel(_("Overwrite"), res, NULL, _("_No"),

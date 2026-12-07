@@ -2023,7 +2023,7 @@ static gboolean prefs_folder_item_general_can_close_func(PrefsPage *page_)
 
 static void folder_regexp_test_cb(GtkWidget *widget, gpointer data)
 {
-	GdkColor red = { (guint32)0, (guint16)0xff, (guint16)0x70, (guint16)0x70 };
+	static const GdkRGBA red = { 0xff / 255.0, 0x70 / 255.0, 0x70 / 255.0, 1.0 };
 	static gchar buf[BUFFSIZE];
 	FolderItemGeneralPage *page = (FolderItemGeneralPage *)data;
 	gchar *test_string, *regexp;
@@ -2033,8 +2033,7 @@ static void folder_regexp_test_cb(GtkWidget *widget, gpointer data)
 	test_string = g_strdup(gtk_entry_get_text(GTK_ENTRY(page->entry_regexp_test_string)));
 
 	if (!regexp || !regexp[0]) {
-		gtk_widget_modify_base(page->entry_simplify_subject,
-				GTK_STATE_NORMAL, NULL);
+		gtkut_widget_set_colors(page->entry_simplify_subject, NULL, NULL);
 		if (test_string)
 			gtk_entry_set_text(GTK_ENTRY(page->entry_regexp_test_result), test_string);
 			
@@ -2048,8 +2047,8 @@ static void folder_regexp_test_cb(GtkWidget *widget, gpointer data)
 	/* flag an invalid expression while it is typed: this used to sit after
 	   the test-string check below, so an empty "Test string" (the usual
 	   case) left a broken regexp unmarked */
-	gtk_widget_modify_base(page->entry_simplify_subject,
-			GTK_STATE_NORMAL, preg ? NULL : &red);
+	gtkut_widget_set_colors(page->entry_simplify_subject,
+			preg ? NULL : &red, NULL);
 
 	if (!test_string || !test_string[0]) {
 		if (preg != NULL) {
@@ -2151,10 +2150,27 @@ static void register_templates_page(void)
 }
 
 static GSList *prefs_pages = NULL;
+static PrefsPage *prefs_folder_item_page_to_open = NULL;
+/* page -> PrefsFolderItemPageAvailableFunc, for the pages that have one */
+static GHashTable *prefs_folder_item_available_funcs = NULL;
+
+static gboolean prefs_folder_item_page_is_available(PrefsPage *page,
+						    FolderItem *item)
+{
+	PrefsFolderItemPageAvailableFunc func = NULL;
+
+	if (prefs_folder_item_available_funcs != NULL)
+		func = (PrefsFolderItemPageAvailableFunc) g_hash_table_lookup(
+				prefs_folder_item_available_funcs, page);
+
+	return func == NULL || func(page, item);
+}
 
 static void prefs_folder_item_address_completion_start(PrefsWindow *window)
 {
 	address_completion_start(window->window);
+	if (prefs_folder_item_page_to_open != NULL)
+		prefswindow_select_page(window, prefs_folder_item_page_to_open);
 }
 
 static void prefs_folder_item_address_completion_end(PrefsWindow *window)
@@ -2164,8 +2180,15 @@ static void prefs_folder_item_address_completion_end(PrefsWindow *window)
 
 void prefs_folder_item_open(FolderItem *item)
 {
+	prefs_folder_item_open_page(item, NULL);
+}
+
+/* Open the properties of a folder on the given page (one of the common pages,
+ * or a page its folder class registered); NULL opens it on the first page. */
+void prefs_folder_item_open_page(FolderItem *item, PrefsPage *page)
+{
 	gchar *id, *title;
-	GSList *pages;
+	GSList *pages, *cur;
 
 	if (prefs_pages == NULL) {
 		register_general_page();
@@ -2184,14 +2207,25 @@ void prefs_folder_item_open(FolderItem *item)
 	pages = g_slist_concat(
 			g_slist_copy(prefs_pages),
 			g_slist_copy(item->folder->klass->prefs_pages));
+	/* leave out the pages that do not apply to this folder */
+	cur = pages;
+	while (cur != NULL) {
+		GSList *next = cur->next;
+
+		if (!prefs_folder_item_page_is_available((PrefsPage *)cur->data, item))
+			pages = g_slist_delete_link(pages, cur);
+		cur = next;
+	}
 
 	title = g_strdup_printf (_("Properties for folder %s"), id);
 	g_free (id);
+	prefs_folder_item_page_to_open = page;
 	prefswindow_open(title, pages, item,
 			&prefs_common.folderitemwin_width, &prefs_common.folderitemwin_height,
 			prefs_folder_item_address_completion_start,
 			NULL,
 			prefs_folder_item_address_completion_end);
+	prefs_folder_item_page_to_open = NULL;
 
 	g_slist_free(pages);
 	g_free (title);
@@ -2211,4 +2245,25 @@ void prefs_folder_item_unregister_page(PrefsPage *page, FolderClass *klass)
 		klass->prefs_pages = g_slist_remove(klass->prefs_pages, page);
 	else
 		prefs_pages = g_slist_remove(prefs_pages, page);
+	prefs_folder_item_set_page_available_func(page, NULL);
+}
+
+/* Give a registered page a function telling whether it applies to a given
+ * folder: when it returns FALSE, the folder's properties do not show the
+ * page. A page without one is always shown; NULL removes it. */
+void prefs_folder_item_set_page_available_func(PrefsPage *page,
+					PrefsFolderItemPageAvailableFunc func)
+{
+	if (prefs_folder_item_available_funcs == NULL) {
+		if (func == NULL)
+			return;
+		prefs_folder_item_available_funcs =
+			g_hash_table_new(g_direct_hash, g_direct_equal);
+	}
+
+	if (func != NULL)
+		g_hash_table_insert(prefs_folder_item_available_funcs, page,
+				    (gpointer) func);
+	else
+		g_hash_table_remove(prefs_folder_item_available_funcs, page);
 }

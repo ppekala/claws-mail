@@ -2033,6 +2033,9 @@ result_to_uid_list(clist * fetch_result, carray ** result)
 		
 		uid = 0;
 		imap_get_msg_att_info(msg_att, &uid, NULL, NULL, NULL);
+		/* unsolicited FETCH (flag change...) without a UID */
+		if (uid == 0)
+			continue;
 		
 		puid = malloc(sizeof(* puid));
 		if (puid == NULL) {
@@ -2461,6 +2464,7 @@ static int imap_fetch(mailimap * imap,
 	size_t text_length;
 	int res;
 	clistiter * cur;
+	clistiter * fcur;
 	struct mailimap_section * section;
 
 	set = mailimap_set_new_single(msg_index);
@@ -2510,27 +2514,32 @@ static int imap_fetch(mailimap * imap,
 		return MAILIMAP_ERROR_FETCH;
 	}
 
-	msg_att = clist_begin(fetch_result)->data;
-
 	text = NULL;
 	text_length = 0;
 
-	if (msg_att->att_list)
-		cur = clist_begin(msg_att->att_list);
-	else
-		cur = NULL;
+	/* the result can also hold unsolicited FETCH responses (flag
+	   changes...): use the first one that carries the body section */
+	for(fcur = clist_begin(fetch_result) ; fcur != NULL && text == NULL ;
+	    fcur = clist_next(fcur)) {
+		msg_att = clist_content(fcur);
 
-	for(; cur != NULL ; cur = clist_next(cur)) {
-		msg_att_item = clist_content(cur);
+		if (msg_att->att_list)
+			cur = clist_begin(msg_att->att_list);
+		else
+			cur = NULL;
 
-		if (msg_att_item->att_type == MAILIMAP_MSG_ATT_ITEM_STATIC) {
-			if (msg_att_item->att_data.att_static->att_type ==
-			    MAILIMAP_MSG_ATT_BODY_SECTION) {
-				text = msg_att_item->att_data.att_static->att_data.att_body_section->sec_body_part;
-				/* detach */
-				msg_att_item->att_data.att_static->att_data.att_body_section->sec_body_part = NULL;
-				text_length =
-					msg_att_item->att_data.att_static->att_data.att_body_section->sec_length;
+		for(; cur != NULL && text == NULL ; cur = clist_next(cur)) {
+			msg_att_item = clist_content(cur);
+
+			if (msg_att_item->att_type == MAILIMAP_MSG_ATT_ITEM_STATIC) {
+				if (msg_att_item->att_data.att_static->att_type ==
+				    MAILIMAP_MSG_ATT_BODY_SECTION) {
+					text = msg_att_item->att_data.att_static->att_data.att_body_section->sec_body_part;
+					/* detach */
+					msg_att_item->att_data.att_static->att_data.att_body_section->sec_body_part = NULL;
+					text_length =
+						msg_att_item->att_data.att_static->att_data.att_body_section->sec_length;
+				}
 			}
 		}
 	}
@@ -2569,6 +2578,7 @@ static int imap_fetch_header(mailimap * imap,
   size_t text_length;
   int res;
   clistiter * cur;
+  clistiter * fcur;
   struct mailimap_section * section;
   
   set = mailimap_set_new_single(msg_index);
@@ -2616,26 +2626,30 @@ static int imap_fetch_header(mailimap * imap,
     return MAILIMAP_ERROR_FETCH;
   }
 
-  msg_att = clist_begin(fetch_result)->data;
-
   text = NULL;
   text_length = 0;
 
-  if (msg_att->att_list)
-     cur = clist_begin(msg_att->att_list);
-  else
-     cur = NULL;
+  /* skip unsolicited FETCH responses, see imap_fetch() */
+  for(fcur = clist_begin(fetch_result) ; fcur != NULL && text == NULL ;
+      fcur = clist_next(fcur)) {
+    msg_att = clist_content(fcur);
 
-  for(; cur != NULL ; cur = clist_next(cur)) {
-    msg_att_item = clist_content(cur);
+    if (msg_att->att_list)
+       cur = clist_begin(msg_att->att_list);
+    else
+       cur = NULL;
 
-    if (msg_att_item->att_type == MAILIMAP_MSG_ATT_ITEM_STATIC) {
-      if (msg_att_item->att_data.att_static->att_type ==
-	  MAILIMAP_MSG_ATT_BODY_SECTION) {
-	text = msg_att_item->att_data.att_static->att_data.att_body_section->sec_body_part;
-	msg_att_item->att_data.att_static->att_data.att_body_section->sec_body_part = NULL;
-	text_length =
-	  msg_att_item->att_data.att_static->att_data.att_body_section->sec_length;
+    for(; cur != NULL && text == NULL ; cur = clist_next(cur)) {
+      msg_att_item = clist_content(cur);
+
+      if (msg_att_item->att_type == MAILIMAP_MSG_ATT_ITEM_STATIC) {
+        if (msg_att_item->att_data.att_static->att_type ==
+	    MAILIMAP_MSG_ATT_BODY_SECTION) {
+	  text = msg_att_item->att_data.att_static->att_data.att_body_section->sec_body_part;
+	  msg_att_item->att_data.att_static->att_data.att_body_section->sec_body_part = NULL;
+	  text_length =
+	    msg_att_item->att_data.att_static->att_data.att_body_section->sec_length;
+        }
       }
     }
   }
@@ -2698,7 +2712,7 @@ static void fetch_content_run(struct etpan_thread_op * op)
 	result->error = r;
 	
 	if (r == MAILIMAP_NO_ERROR) {
-		fd = g_open(param->filename, O_RDWR | O_CREAT, 0600);
+		fd = g_open(param->filename, O_RDWR | O_CREAT | O_TRUNC, 0600);
 		if (fd < 0) {
 			result->error = MAILIMAP_ERROR_FETCH;
 			goto free;
@@ -2913,6 +2927,10 @@ fetch_to_env_info(struct mailimap_msg_att * msg_att, GSList **tags)
 		return NULL;
 	info->uid = uid;
 	info->headers = strdup(headers);
+	if (info->headers == NULL) {
+		free(info);
+		return NULL;
+	}
 	info->size = size;
 	info->flags = imap_flags_to_flags(att_dyn, tags);
 	
@@ -2957,7 +2975,19 @@ imap_fetch_result_to_envelop_list(clist * fetch_result,
 			struct imap_fetch_env_info * env_info;
 	    		GSList *tags = NULL;
 
+			uint32_t uid;
+			char * headers;
+
 			msg_att = clist_content(cur);
+
+			/* The result also holds any untagged FETCH the server
+			   sent during the command, such as a flag change made
+			   by another client ("* 12 FETCH (FLAGS (\\Seen))").
+			   Those carry no headers (or no UID) and are not part
+			   of the answer: skip them. */
+			imap_get_msg_att_info(msg_att, &uid, &headers, NULL, NULL);
+			if (uid == 0 || headers == NULL)
+				continue;
 
 			env_info = fetch_to_env_info(msg_att, &tags);
 			if (env_info == NULL) {
@@ -3087,9 +3117,18 @@ imap_get_envelopes_list(mailimap * imap, struct mailimap_set * set,
 	}
 	
 	if (fetch_result == NULL || clist_begin(fetch_result) == NULL) {
-		res = MAILIMAP_ERROR_FETCH;
-		debug_print("clist_begin = NULL\n");
-		goto err;
+		/* A UID FETCH of UIDs that no longer exist (or that the server
+		   cannot read) succeeds with no data (RFC 3501 6.4.8): that is
+		   an empty answer, not an error. */
+		debug_print("UID FETCH returned no data\n");
+		if (fetch_result != NULL)
+			mailimap_fetch_list_free(fetch_result);
+		mailimap_fetch_type_free(fetch_type);
+		env_list = carray_new(1);
+		if (env_list == NULL)
+			return MAILIMAP_ERROR_MEMORY;
+		* p_env_list = env_list;
+		return MAILIMAP_NO_ERROR;
 	}
 	
 	r = imap_fetch_result_to_envelop_list(fetch_result, &env_list);

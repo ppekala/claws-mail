@@ -16,6 +16,28 @@
 	  configurer les actions via le menu <quote>Outils</quote>.
     </para>
     <para>
+	  Plusieurs actions peuvent être sélectionnées à la fois dans la liste
+	  des actions, avec <option>Ctrl</option>+clic et
+	  <option>Maj</option>+clic. Les boutons de déplacement des actions,
+	  ainsi que le glisser-déposer, déplacent alors toute la sélection d'un
+	  seul bloc, en conservant l'ordre des actions. Dans le menu ouvert par
+	  un clic droit sur la liste, <quote>Supprimer</quote> et
+	  <quote>Dupliquer</quote> s'appliquent à toutes les actions
+	  sélectionnées. Tant que plusieurs actions sont sélectionnées, les
+	  champs servant à modifier une action sont désactivés.
+    </para>
+    <para>
+	  Les actions sélectionnées peuvent aussi être copiées ou coupées, puis
+	  collées ailleurs dans la même liste&nbsp;: le menu ouvert par un clic
+	  droit sur la liste propose <quote>Couper</quote>,
+	  <quote>Copier</quote> et <quote>Coller</quote>, également accessibles
+	  avec <option>Ctrl+x</option>, <option>Ctrl+c</option> et
+	  <option>Ctrl+v</option> lorsque la liste a le focus. Les actions
+	  collées sont insérées après la dernière action sélectionnée, ou à la
+	  fin de la liste si aucune action n'est sélectionnée. Les actions
+	  copiées sont conservées jusqu'à la fermeture du dialogue.
+    </para>
+    <para>
       D'autre part, il est possible d'ajouter des actions sur la barre d'outils.
 	  Pour cela, allez dans le menu <quote>Configuration/Préférences</quote>
 	  et sélectionnez <quote>Barres d'outils/Vue principale</quote>.
@@ -84,6 +106,28 @@
 	  Lorsque vous appliquez un modèle, les champs dynamiques sont remplacés
 	  par leurs valeurs. Vous pouvez configurer les modèles via le menu
 	  <quote>Outils</quote>.
+    </para>
+    <para>
+	  Plusieurs modèles peuvent être sélectionnés à la fois dans la liste
+	  des modèles, avec <option>Ctrl</option>+clic et
+	  <option>Maj</option>+clic. Les boutons de déplacement des modèles,
+	  ainsi que le glisser-déposer, déplacent alors toute la sélection d'un
+	  seul bloc, en conservant l'ordre des modèles. Dans le menu ouvert par
+	  un clic droit sur la liste, <quote>Supprimer</quote> et
+	  <quote>Dupliquer</quote> s'appliquent à tous les modèles
+	  sélectionnés. Tant que plusieurs modèles sont sélectionnés, les
+	  champs servant à modifier un modèle sont désactivés.
+    </para>
+    <para>
+	  Les modèles sélectionnés peuvent aussi être copiés ou coupés, puis
+	  collés ailleurs dans la même liste&nbsp;: le menu ouvert par un clic
+	  droit sur la liste propose <quote>Couper</quote>,
+	  <quote>Copier</quote> et <quote>Coller</quote>, également accessibles
+	  avec <option>Ctrl+x</option>, <option>Ctrl+c</option> et
+	  <option>Ctrl+v</option> lorsque la liste a le focus. Les modèles
+	  collés sont insérés après le dernier modèle sélectionné, ou à la fin
+	  de la liste si aucun modèle n'est sélectionné. Les modèles copiés
+	  sont conservés jusqu'à la fermeture du dialogue.
     </para>
     <para>
 	  L'utilisation d'un modèle se fait soit par insertion, soit par
@@ -846,6 +890,41 @@
       </varlistentry>
       <varlistentry>
 	    <term>
+          <literal>filtering_search_active_color</literal>
+        </term>
+	    <term>
+          <literal>filtering_search_active_bgcolor</literal>
+        </term>
+	    <term>
+          <literal>filtering_search_error_color</literal>
+        </term>
+	    <term>
+          <literal>filtering_search_error_bgcolor</literal>
+        </term>
+	    <listitem>
+	      <para>
+            Couleurs de texte et de fond utilisées dans le champ de recherche
+            de la boîte de dialogue de filtrage/traitement, quand la recherche
+            a des correspondances ou que l'expression régulière est invalide.
+            Les couleurs par défaut sont, respectivement&nbsp;: '#000000' (noir),
+            '#f5f6be' (jaune clair), '#000000' (noir) et '#ff7070' (rouge clair).
+	      </para>
+	    </listitem>
+      </varlistentry>
+      <varlistentry>
+	    <term>
+          <literal>filtering_word_extra_chars</literal>
+        </term>
+	    <listitem>
+	      <para>
+            Les caractères qui font partie d'un mot, en plus des lettres et des chiffres,
+            pour l'option <quote>Mot entier</quote> des conditions de filtrage et de traitement.
+            La valeur par défaut est '_'.
+	      </para>
+	    </listitem>
+      </varlistentry>
+      <varlistentry>
+	    <term>
           <literal>mh_compat_mode</literal>
         </term>
 	    <listitem>
@@ -1136,6 +1215,25 @@
 			Fait en sorte que Claws Mail accepte de se souvenir de plusieurs
 			certificats sécurisés (SSL) pour un server/port donné. Cette option
 			est désactivée par défaut.
+		  </para>
+        </listitem>
+      </varlistentry>
+      <varlistentry>
+        <term>
+          <literal>unsafe_mailto_attach_insert</literal>
+        </term>
+        <listitem>
+          <para>
+			Fait en sorte que Claws Mail tienne compte des champs «&nbsp;attach&nbsp;» et
+			«&nbsp;insert&nbsp;» des liens mailto: présents dans les messages (corps du
+			message, parties HTML et menu «&nbsp;La liste de diffusion&nbsp;»). Ces champs joignent
+			ou insèrent des fichiers locaux dans le nouveau message&nbsp;; un
+			expéditeur pourrait s'en servir pour se faire renvoyer vos fichiers.
+			Ils sont donc ignorés par défaut. Pour les URL mailto: données en
+			ligne de commande (<option>--compose</option>,
+			<option>--compose-from-file</option>), Claws Mail affiche la liste
+			des fichiers et demande avant de les utiliser&nbsp;; avec 1, ils sont
+			utilisés sans confirmation.
 		  </para>
         </listitem>
       </varlistentry>

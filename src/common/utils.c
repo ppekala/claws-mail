@@ -834,46 +834,41 @@ GList *add_history(GList *list, const gchar *str)
 
 void remove_return(gchar *str)
 {
-	register gchar *p = str;
+	register gchar *p, *q;
 
-	while (*p) {
-		if (*p == '\n' || *p == '\r')
-			memmove(p, p + 1, strlen(p));
-		else
-			p++;
+	for (p = q = str; *p; p++) {
+		if (*p != '\n' && *p != '\r')
+			*q++ = *p;
 	}
+	*q = '\0';
 }
 
 void remove_space(gchar *str)
 {
-	register gchar *p = str;
-	register gint spc;
+	register gchar *p, *q;
 
-	while (*p) {
-		spc = 0;
-		while (g_ascii_isspace(*(p + spc)))
-			spc++;
-		if (spc)
-			memmove(p, p + spc, strlen(p + spc) + 1);
-		else
-			p++;
+	for (p = q = str; *p; p++) {
+		if (!g_ascii_isspace(*p))
+			*q++ = *p;
 	}
+	*q = '\0';
 }
 
 void unfold_line(gchar *str)
 {
-	register gchar *ch;
+	register gchar *ch, *out;
 	register gunichar c;
 	register gint len;
 
 	ch = str; /* iterator for source string */
+	out = str; /* where the result is written, never ahead of ch */
 
 	while (*ch != 0) {
 		c = g_utf8_get_char_validated(ch, -1);
 
 		if (c == (gunichar)-1 || c == (gunichar)-2) {
 			/* non-unicode byte, move past it */
-			ch++;
+			*out++ = *ch++;
 			continue;
 		}
 
@@ -882,18 +877,16 @@ void unfold_line(gchar *str)
 		if ((!g_unichar_isdefined(c) || !g_unichar_isprint(c) ||
 				g_unichar_isspace(c)) && c != 173) {
 			/* replace anything bad or whitespacey with a single space */
-			*ch = ' ';
-			ch++;
-			if (len > 1) {
-				/* move rest of the string forwards, since we just replaced
-				 * a multi-byte sequence with one byte */
-				memmove(ch, ch + len-1, strlen(ch + len-1) + 1);
-			}
+			*out++ = ' ';
+			ch += len;
 		} else {
 			/* A valid unicode character, copy it. */
+			memmove(out, ch, len);
+			out += len;
 			ch += len;
 		}
 	}
+	*out = '\0';
 }
 
 void subst_char(gchar *str, gchar orig, gchar subst)
@@ -934,7 +927,10 @@ void subst_for_shellsafe_filename(gchar *str)
 	if (!str)
 		return;
 	subst_for_filename(str);
-	subst_chars(str, " \"'|&;()<>'!{}[]",'_');
+	/* also everything that a shell expands in an unquoted word:
+	   these names are substituted into Actions command lines (%p), which
+	   run through /bin/sh, and into mailcap/user commands */
+	subst_chars(str, " \"'|&;()<>'!{}[]$`?^",'_');
 }
 
 gboolean is_ascii_str(const gchar *str)
@@ -1400,6 +1396,20 @@ static gchar *decode_uri_gdup(const gchar *encoded_uri)
 gint scan_mailto_url(const gchar *mailto, gchar **from, gchar **to, gchar **cc, gchar **bcc,
 		     gchar **subject, gchar **body, gchar ***attach, gchar **inreplyto)
 {
+	return scan_mailto_url_full(mailto, from, to, cc, bcc, subject, body,
+				    attach, inreplyto, TRUE, NULL);
+}
+
+/* allow_local_files: honour the "insert" and "attach" fields, which read
+   local files. Only pass TRUE for mailto: URLs given by the user (on the
+   command line), never for ones taken from message content.
+   insert_file: when not NULL, the path of the "insert" field is returned
+   there instead of the file being read into body, so that the caller can
+   ask before reading it. */
+gint scan_mailto_url_full(const gchar *mailto, gchar **from, gchar **to, gchar **cc, gchar **bcc,
+		     gchar **subject, gchar **body, gchar ***attach, gchar **inreplyto,
+		     gboolean allow_local_files, gchar **insert_file)
+{
 	gchar *tmp_mailto;
 	gchar *p;
 	const gchar *forbidden_uris[] = { ".gnupg/",
@@ -1481,6 +1491,10 @@ gint scan_mailto_url(const gchar *mailto, gchar **from, gchar **to, gchar **cc, 
 			*subject = decode_uri_gdup(value);
 		} else if (body && !*body && !g_ascii_strcasecmp(field, "body")) {
 			*body = decode_uri_gdup(value);
+		} else if (!allow_local_files &&
+			   (!g_ascii_strcasecmp(field, "insert") ||
+			    !g_ascii_strcasecmp(field, "attach"))) {
+			g_warning("ignoring '%s' in mailto: URL from untrusted source", field);
 		} else if (body && !*body && !g_ascii_strcasecmp(field, "insert")) {
 			int i = 0;
 			gchar *tmp = decode_uri_gdup(value);
@@ -1495,7 +1509,10 @@ gint scan_mailto_url(const gchar *mailto, gchar **from, gchar **to, gchar **cc, 
 				}
 			}
 
-			if (tmp) {
+			if (tmp && insert_file != NULL) {
+				g_free(*insert_file);
+				*insert_file = tmp;
+			} else if (tmp) {
 				if (!is_file_entry_regular(tmp)) {
 					g_warning("refusing to insert '%s', not a regular file", tmp);
 				} else if (!g_file_get_contents(tmp, body, NULL, NULL)) {
@@ -2456,6 +2473,10 @@ gchar *get_outgoing_rfc2822_str(FILE *fp)
 					break;
 			}
 		} else {
+			/* dot-stuffing applies to every line of the
+			 * DATA, not only the body (RFC 5321 4.5.2) */
+			if (buf[0] == '.')
+				g_string_append_c(str, '.');
 			g_string_append(str, buf);
 			g_string_append(str, "\r\n");
 			if (buf[0] == '\0')
@@ -2605,6 +2626,43 @@ gint execute_command_line(const gchar *cmdline, gboolean async,
 	return ret;
 }
 
+/* like execute_command_line(), with arguments appended as they are:
+   each element of the NULL-terminated args becomes one argument, whatever
+   it holds (quotes, spaces), unlike a value quoted inside cmdline */
+gint execute_command_line_with_args(const gchar *cmdline, const gchar **args,
+		gboolean async, const gchar *working_directory)
+{
+	gchar **cmd_argv, **argv;
+	guint n_cmd, n_args = 0, i;
+	gint ret;
+
+	cm_return_val_if_fail(cmdline != NULL, -1);
+
+	debug_print("execute_command_line_with_args(): executing: %s ...\n", cmdline);
+
+	cmd_argv = strsplit_with_quote(cmdline, " ", 0);
+	n_cmd = g_strv_length(cmd_argv);
+	while (args != NULL && args[n_args] != NULL)
+		n_args++;
+
+	argv = g_new(gchar *, n_cmd + n_args + 1);
+	for (i = 0; i < n_cmd; i++)
+		argv[i] = cmd_argv[i];
+	for (i = 0; i < n_args; i++)
+		argv[n_cmd + i] = (gchar *)args[i];
+	argv[n_cmd + n_args] = NULL;
+
+	if (async)
+		ret = execute_async(argv, working_directory);
+	else
+		ret = execute_sync(argv, working_directory);
+
+	g_free(argv);
+	g_strfreev(cmd_argv);
+
+	return ret;
+}
+
 gchar *get_command_output(const gchar *cmdline)
 {
 	gchar *child_stdout;
@@ -2656,11 +2714,21 @@ FILE *get_command_output_stream(const char* cmdline)
 }
 
 #ifndef G_OS_WIN32
-static gint is_unchanged_uri_char(char c)
+/* The browser command line is split into arguments by
+ * execute_command_line() at spaces outside of quotes, so the URI must
+ * not contain anything that could end the argument it is substituted
+ * into: whitespace and control characters, quotes and backslashes are
+ * percent-encoded, like the parentheses always were. */
+static gint is_unchanged_uri_char(guchar c)
 {
+	if (c <= 0x20 || c == 0x7f)
+		return 0;
 	switch (c) {
 		case '(':
 		case ')':
+		case '\'':
+		case '"':
+		case '\\':
 			return 0;
 		default:
 			return 1;
@@ -2674,7 +2742,7 @@ static void encode_uri(gchar *encoded_uri, gint bufsize, const gchar *uri)
 
 	k = 0;
 	for(i = 0; i < strlen(uri) ; i++) {
-		if (is_unchanged_uri_char(uri[i])) {
+		if (is_unchanged_uri_char((guchar)uri[i])) {
 			if (k + 2 >= bufsize)
 				break;
 			encoded_uri[k++] = uri[i];
@@ -2685,8 +2753,8 @@ static void encode_uri(gchar *encoded_uri, gint bufsize, const gchar *uri)
 			if (k + 4 >= bufsize)
 				break;
 			encoded_uri[k++] = '%';
-			encoded_uri[k++] = hexa[uri[i] / 16];
-			encoded_uri[k++] = hexa[uri[i] % 16];
+			encoded_uri[k++] = hexa[(guchar)uri[i] / 16];
+			encoded_uri[k++] = hexa[(guchar)uri[i] % 16];
 		}
 	}
 	encoded_uri[k] = 0;
@@ -2701,6 +2769,15 @@ gint open_uri(const gchar *uri, const gchar *cmdline)
 	const gchar *p;
 	gchar encoded_uri[BUFFSIZE];
 	cm_return_val_if_fail(uri != NULL, -1);
+
+	/* skip leading whitespace, and never hand the browser something
+	 * it would parse as a command-line option */
+	while (g_ascii_isspace(*uri))
+		uri++;
+	if (*uri == '-') {
+		g_warning("refusing to open URI starting with '-': %s", uri);
+		return -1;
+	}
 
 	/* an option to choose whether to use encode_uri or not ? */
 	encode_uri(encoded_uri, BUFFSIZE, uri);
@@ -3841,10 +3918,10 @@ static gchar *mailcap_get_command_in_file(const gchar *path, const gchar *type, 
 		gchar *trimmed = parts[0];
 		while (trimmed[0] == ' ' || trimmed[0] == '\t')
 			trimmed++;
-		while (trimmed[strlen(trimmed)-1] == ' ' || trimmed[strlen(trimmed)-1] == '\t')
+		while (*trimmed && (trimmed[strlen(trimmed)-1] == ' ' || trimmed[strlen(trimmed)-1] == '\t'))
 			trimmed[strlen(trimmed)-1] = '\0';
 
-		if (!strcmp(trimmed, type)) {
+		if (!strcmp(trimmed, type) && parts[1] != NULL) {
 			gboolean needsterminal = FALSE;
 			if (parts[2] && strstr(parts[2], "needsterminal")) {
 				needsterminal = TRUE;
@@ -3856,15 +3933,19 @@ static gchar *mailcap_get_command_in_file(const gchar *path, const gchar *type, 
 					*(strstr(testcmd,";")) = '\0';
 				while (testcmd[0] == ' ' || testcmd[0] == '\t')
 					testcmd++;
-				while (testcmd[strlen(testcmd)-1] == '\n')
+				while (*testcmd && testcmd[strlen(testcmd)-1] == '\n')
 					testcmd[strlen(testcmd)-1] = '\0';
-				while (testcmd[strlen(testcmd)-1] == '\r')
+				while (*testcmd && testcmd[strlen(testcmd)-1] == '\r')
 					testcmd[strlen(testcmd)-1] = '\0';
-				while (testcmd[strlen(testcmd)-1] == ' ' || testcmd[strlen(testcmd)-1] == '\t')
+				while (*testcmd && (testcmd[strlen(testcmd)-1] == ' ' || testcmd[strlen(testcmd)-1] == '\t'))
 					testcmd[strlen(testcmd)-1] = '\0';
 
 				if (strstr(testcmd, "%s")) {
-					gchar *tmp = g_strdup_printf(testcmd, file_to_open);
+					/* substitute %s only: the test command is not a
+					 * format string (mailcap also has %t, %{...}) */
+					gchar **pieces = g_strsplit(testcmd, "%s", -1);
+					gchar *tmp = g_strjoinv(file_to_open, pieces);
+					g_strfreev(pieces);
 					gint res = system(tmp);
 					g_free(tmp);
 					g_free(orig_testcmd);
@@ -3887,11 +3968,11 @@ static gchar *mailcap_get_command_in_file(const gchar *path, const gchar *type, 
 			trimmed = parts[1];
 			while (trimmed[0] == ' ' || trimmed[0] == '\t')
 				trimmed++;
-			while (trimmed[strlen(trimmed)-1] == '\n')
+			while (*trimmed && trimmed[strlen(trimmed)-1] == '\n')
 				trimmed[strlen(trimmed)-1] = '\0';
-			while (trimmed[strlen(trimmed)-1] == '\r')
+			while (*trimmed && trimmed[strlen(trimmed)-1] == '\r')
 				trimmed[strlen(trimmed)-1] = '\0';
-			while (trimmed[strlen(trimmed)-1] == ' ' || trimmed[strlen(trimmed)-1] == '\t')
+			while (*trimmed && (trimmed[strlen(trimmed)-1] == ' ' || trimmed[strlen(trimmed)-1] == '\t'))
 				trimmed[strlen(trimmed)-1] = '\0';
 			result = g_strdup(trimmed);
 			g_strfreev(parts);

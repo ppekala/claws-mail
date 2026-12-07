@@ -134,6 +134,14 @@ static int file_peekchar(FILE *fp)
 	return ungetc(getc(fp), fp);
 }
 
+/* remove trailing CR/LF characters, like strretchomp() */
+static void string_retchomp(GString *str)
+{
+	while (str->len > 0 && (str->str[str->len - 1] == '\n' ||
+				str->str[str->len - 1] == '\r'))
+		g_string_truncate(str, str->len - 1);
+}
+
 static gint generic_get_one_field(gchar **bufptr, void *data,
 			  HeaderEntry *hentry,
 			  getlinefunc getline, peekcharfunc peekchar,
@@ -149,6 +157,7 @@ static gint generic_get_one_field(gchar **bufptr, void *data,
 	HeaderEntry *hp = NULL;
 	size_t len;
 	gchar *buf;
+	GString *str;
 
 	cm_return_val_if_fail(bufptr != NULL, -1);
 
@@ -196,61 +205,39 @@ static gint generic_get_one_field(gchar **bufptr, void *data,
 			return -1;
 		}
 	}
-	/* reduce initial buffer to its useful part */
-	len = strlen(buf)+1;
-	buf = g_realloc(buf, len);
-	if (buf == NULL) {
-		debug_print("generic_get_one_field: reallocation error\n");
-		*bufptr = NULL;
-		return -1;
-	}
-
-	/* unfold line */
+	/* unfold line; a GString keeps this linear in the header length */
+	str = g_string_new(buf);
 	while (1) {
 		nexthead = peekchar(data);
 		/* ([*WSP CRLF] 1*WSP) */
 		if (nexthead == ' ' || nexthead == '\t') {
-			size_t buflen;
-			gchar *tmpbuf;
-			size_t tmplen;
+			gsize buflen;
 
 			gboolean skiptab = (nexthead == '\t');
 			/* trim previous trailing \n if requesting one header or
 			 * unfolding was requested */
 			if ((!hentry && unfold) || (hp && hp->unfold))
-				strretchomp(buf);
+				string_retchomp(str);
 
-			buflen = strlen(buf);
-			
+			buflen = str->len;
+
 			/* read next line */
-			tmpbuf = g_malloc(BUFFSIZE);
-
-			if (getline(tmpbuf, BUFFSIZE, data) == NULL) {
-				g_free(tmpbuf);
+			if (getline(buf, BUFFSIZE, data) == NULL)
 				break;
-			}
-			tmplen = strlen(tmpbuf)+1;
 
-			/* extend initial buffer and concatenate next line */
-			len += tmplen;
-			buf = g_realloc(buf, len);
-			if (buf == NULL) {
-				debug_print("generic_get_one_field: reallocation error\n");
-				g_free(buf);
-				*bufptr = NULL;
-				return -1;
-			}
-			memcpy(buf+buflen, tmpbuf, tmplen);
-			g_free(tmpbuf);
+			/* concatenate next line */
+			g_string_append(str, buf);
 			if (skiptab) { /* replace tab with space */
-				*(buf + buflen) = ' ';
+				str->str[buflen] = ' ';
 			}
 		} else {
 			/* remove trailing new line */
-			strretchomp(buf);
+			string_retchomp(str);
 			break;
 		}
 	}
+	g_free(buf);
+	buf = g_string_free(str, FALSE);
 
 	*bufptr = buf;
 
@@ -615,6 +602,7 @@ static MsgInfo *parse_stream(void *data, gboolean isstring, MsgFlags flags,
 	HeaderEntry *hentry;
 	gint hnum;
 	void *orig_data = data;
+	GString *to_str = NULL, *cc_str = NULL, *newsgroups_str = NULL;
 
 	get_one_field_func get_one_field =
 		isstring ? (get_one_field_func)string_get_one_field
@@ -705,35 +693,32 @@ static MsgInfo *parse_stream(void *data, gboolean isstring, MsgFlags flags,
 		case H_TO:
 			tmp = conv_unmime_header(hp, NULL, TRUE);
 			remove_return(tmp);
-			if (msginfo->to) {
-				p = msginfo->to;
-				msginfo->to =
-					g_strconcat(p, ", ", tmp, NULL);
-				g_free(p);
-			} else
-				msginfo->to = g_strdup(tmp);
+			/* appending to a GString keeps many headers linear */
+			if (to_str)
+				g_string_append(to_str, ", ");
+			else
+				to_str = g_string_new(NULL);
+			g_string_append(to_str, tmp);
                         g_free(tmp);                                
 			break;
 		case H_CC:
 			tmp = conv_unmime_header(hp, NULL, TRUE);
 			remove_return(tmp);
-			if (msginfo->cc) {
-				p = msginfo->cc;
-				msginfo->cc =
-					g_strconcat(p, ", ", tmp, NULL);
-				g_free(p);
-			} else
-				msginfo->cc = g_strdup(tmp);
+			/* appending to a GString keeps many headers linear */
+			if (cc_str)
+				g_string_append(cc_str, ", ");
+			else
+				cc_str = g_string_new(NULL);
+			g_string_append(cc_str, tmp);
                         g_free(tmp);                                
 			break;
 		case H_NEWSGROUPS:
-			if (msginfo->newsgroups) {
-				p = msginfo->newsgroups;
-				msginfo->newsgroups =
-					g_strconcat(p, ",", hp, NULL);
-				g_free(p);
-			} else
-				msginfo->newsgroups = g_strdup(hp);
+			/* appending to a GString keeps many headers linear */
+			if (newsgroups_str)
+				g_string_append(newsgroups_str, ",");
+			else
+				newsgroups_str = g_string_new(NULL);
+			g_string_append(newsgroups_str, hp);
 			break;
 		case H_SUBJECT:
 			if (msginfo->subject) break;
@@ -875,6 +860,13 @@ static MsgInfo *parse_stream(void *data, gboolean isstring, MsgFlags flags,
 		buf = NULL;
 	}
 
+	if (to_str)
+		msginfo->to = g_string_free(to_str, FALSE);
+	if (cc_str)
+		msginfo->cc = g_string_free(cc_str, FALSE);
+	if (newsgroups_str)
+		msginfo->newsgroups = g_string_free(newsgroups_str, FALSE);
+
 	if (!msginfo->inreplyto && msginfo->references)
 		msginfo->inreplyto =
 			g_strdup((gchar *)msginfo->references->data);
@@ -886,7 +878,9 @@ gchar *procheader_get_fromname(const gchar *str)
 {
 	gchar *tmp, *name;
 
-	Xstrdup_a(tmp, str, return NULL);
+	/* not alloca: a header can be arbitrarily long, and callers don't
+	 * expect a NULL return */
+	tmp = g_strdup(str);
 
 	if (*tmp == '\"') {
 		extract_quote(tmp, '\"');
@@ -908,6 +902,7 @@ gchar *procheader_get_fromname(const gchar *str)
 		name = g_strdup(str);
 	else
 		name = g_strdup(tmp);
+	g_free(tmp);
 
 	return name;
 }
@@ -977,9 +972,11 @@ static gint procheader_scan_date_string(const gchar *o_str,
 	if (o_str == NULL)
 		return -1;
 
-	gchar str[strlen(o_str)+1];
+	/* A valid date is far shorter than this; don't size a stack buffer
+	 * after a header of arbitrary length. */
+	gchar str[1024];
 
-	strcpy(str, o_str);
+	strncpy2(str, o_str, sizeof(str));
 	if (strchr(str, '(') != NULL)
 		procheader_remove_comment_in_date_string(str);
 

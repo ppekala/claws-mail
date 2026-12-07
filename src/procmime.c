@@ -271,7 +271,7 @@ const gchar *procmime_mimeinfo_get_parameter(MimeInfo *mimeinfo, const gchar *na
 		gint llen = 0;							\
 		strretchomp(lastline);						\
 		llen = strlen(lastline);					\
-		if (lastline[llen-1] == ' ' && !account_sigsep_matchlist_str_found(lastline, "%s") &&	\
+		if (llen > 0 && lastline[llen-1] == ' ' && !account_sigsep_matchlist_str_found(lastline, "%s") &&	\
 		    !(llen >= 2 && lastline[1] == ' ' && strchr(prefs_common.quote_chars, lastline[0]))) {					\
 			/* this is flowed */					\
 			if (delsp)						\
@@ -1421,6 +1421,24 @@ static int procmime_parse_mimepart(MimeInfo *parent,
 			     guint length,
 			     gboolean short_scan);
 
+/* Maximum number of MIME parts parsed in one message; the count left for the
+ * message being scanned (nested scans, e.g. of decrypted content, save and
+ * restore it). Kept per thread: a plugin's thread can scan a message (the
+ * bsfilter thread fetching one not scanned yet) while the main thread scans
+ * another. */
+#define MAX_MIME_PARTS	10000
+static GPrivate parse_parts_left = G_PRIVATE_INIT(NULL);
+
+static guint parse_parts_left_get(void)
+{
+	return GPOINTER_TO_UINT(g_private_get(&parse_parts_left));
+}
+
+static void parse_parts_left_set(guint count)
+{
+	g_private_set(&parse_parts_left, GUINT_TO_POINTER(count));
+}
+
 static void procmime_parse_message_rfc822(MimeInfo *mimeinfo, gboolean short_scan)
 {
 	HeaderEntry hentry[] = {{"Content-Type:",  NULL, TRUE},
@@ -1778,7 +1796,8 @@ static void parse_parameters(const gchar *parameters, GHashTable *table)
 				else {
 					guchar dstvalue;
 
-					if (!get_hex_value(&dstvalue, srcpos[1], srcpos[2]))
+					if (endpos - srcpos < 3 ||
+					    !get_hex_value(&dstvalue, srcpos[1], srcpos[2]))
 						*dstpos = '?';
 					else
 						*dstpos = dstvalue;
@@ -1800,14 +1819,16 @@ static void parse_parameters(const gchar *parameters, GHashTable *table)
 		if (down_attr) {
 			while (down_attr[0] == ' ')
 				down_attr++;
-			while (down_attr[strlen(down_attr)-1] == ' ') 
-				down_attr[strlen(down_attr)-1] = '\0';
+			len = strlen(down_attr);
+			while (len > 0 && down_attr[len - 1] == ' ')
+				down_attr[--len] = '\0';
 		} 
 
 		while (value[0] != '\0' && value[0] == ' ')
 			value++;
-		while (value[strlen(value)-1] == ' ') 
-			value[strlen(value)-1] = '\0';
+		len = strlen(value);
+		while (len > 0 && value[len - 1] == ' ')
+			value[--len] = '\0';
 
 		if (down_attr && strrchr(down_attr, '*') != NULL) {
 			gchar *tmpattr;
@@ -1882,6 +1903,7 @@ static void parse_parameters(const gchar *parameters, GHashTable *table)
 		oldvalue++;
 
 		newvalue = conv_codeset_strdup(oldvalue, charset, CS_UTF_8);
+		conv_strip_bidi_controls(newvalue);
 
 		g_hash_table_remove(table, attribute);
 		g_free(key);
@@ -2038,6 +2060,14 @@ static int procmime_parse_mimepart(MimeInfo *parent,
 			procmime_mimeinfo_free_all(&mimeinfo);
 			return -1;			
 		}
+		if (parse_parts_left_get() == 0) {
+			/* same for the number of parts: each one costs memory,
+			 * and appending to a long list of siblings is linear */
+			procmime_mimeinfo_free_all(&mimeinfo);
+			parent->broken = TRUE;
+			return -1;
+		}
+		parse_parts_left_set(parse_parts_left_get() - 1);
 		g_node_append(parent->node, mimeinfo->node);
 	}
 	mimeinfo->data.filename = g_strdup(filename);
@@ -2167,6 +2197,7 @@ static MimeInfo *procmime_scan_file_with_offset(const gchar *filename, glong off
 {
 	MimeInfo *mimeinfo;
 	GStatBuf buf;
+	guint saved_parts_left;
 
 	if (g_stat(filename, &buf) < 0) {
 		FILE_OP_ERROR(filename, "stat");
@@ -2182,7 +2213,10 @@ static MimeInfo *procmime_scan_file_with_offset(const gchar *filename, glong off
 	mimeinfo->offset = offset;
 	mimeinfo->length = buf.st_size - offset;
 
+	saved_parts_left = parse_parts_left_get();
+	parse_parts_left_set(MAX_MIME_PARTS);
 	procmime_parse_message_rfc822(mimeinfo, short_scan);
+	parse_parts_left_set(saved_parts_left);
 	if (debug_get_mode())
 		output_mime_structure(mimeinfo, 0);
 

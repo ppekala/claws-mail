@@ -141,6 +141,10 @@ typedef enum
 	COL_DIFF_DELETED,
 	COL_DIFF_HUNK,
 	COL_MARKED,
+	COL_FILTERING_SEARCH_ACTIVE,
+	COL_FILTERING_SEARCH_ACTIVE_BG,
+	COL_FILTERING_SEARCH_ERROR,
+	COL_FILTERING_SEARCH_ERROR_BG,
 	COL_LAST_COLOR_INDEX
 } ColorIndex;
 
@@ -457,6 +461,12 @@ struct _PrefsCommon
 	gboolean enable_filtering_debug_post_proc;
 	gboolean filtering_debug_cliplog;
 	guint filtering_debug_loglength;
+	gchar *filtering_word_extra_chars;
+	gboolean filtering_search_remember;
+	gint filtering_search_scope;
+	gboolean filtering_search_case;
+	gboolean filtering_search_regexp;
+	gboolean filtering_search_word;
 
 	gboolean confirm_on_exit;
 	gboolean session_passwords;
@@ -554,6 +564,7 @@ struct _PrefsCommon
 	gint never_send_retrcpt;
 	gint hide_quotes;
 	gboolean unsafe_ssl_certs;
+	gboolean unsafe_mailto_attach_insert;
 	gboolean real_time_sync;
 	gboolean show_save_all_success;
 	gboolean show_save_all_failure;

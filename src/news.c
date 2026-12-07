@@ -607,6 +607,27 @@ static gchar *news_fetch_msg(Folder *folder, FolderItem *item, gint num)
 	return filename;
 }
 
+/* A group name is used as the directory of its articles below the news
+   cache: refuse the names that would leave it (a path separator, or a
+   "." / ".." component). Valid newsgroup names (RFC 5536) hold none of
+   these. */
+static gboolean news_group_name_is_safe(const gchar *name)
+{
+	const gchar *p = name;
+
+	if (name == NULL || *name == '\0')
+		return FALSE;
+	if (strchr(name, G_DIR_SEPARATOR) != NULL || strchr(name, '/') != NULL ||
+	    strchr(name, '\\') != NULL)
+		return FALSE;
+	/* no separator: the whole name is one component */
+	while (*p == '.')
+		p++;
+	if (*p == '\0' && (name[1] == '\0' || name[2] == '\0'))
+		return FALSE;
+	return TRUE;
+}
+
 static NewsGroupInfo *news_group_info_new(const gchar *name,
 					  gint first, gint last, gchar type)
 {
@@ -731,6 +752,11 @@ GSList *news_get_group_list(Folder *folder)
 
 		if (sscanf(p, "%d %d %c", &last_num, &first_num, &type) < 3)
 			continue;
+
+		if (!news_group_name_is_safe(name)) {
+			g_warning("NNTP: ignoring group with unsafe name '%s'", name);
+			continue;
+		}
 
 		ginfo = news_group_info_new(name, first_num, last_num, type);
 
@@ -1065,10 +1091,16 @@ static gint news_get_num_list(Folder *folder, FolderItem *item, GSList **msgnum_
 		return -1;
 	}
 
-	dir = news_folder_get_path(folder);
-	if (num <= 0)
-		remove_all_numbered_files(dir);
-	else if (last < first)
+	/* the articles are cached in the group's directory */
+	dir = folder_item_get_path(item);
+	if (dir != NULL && !is_dir_exist(dir)) {
+		g_free(dir);
+		dir = NULL;
+	}
+	if (num <= 0) {
+		if (dir != NULL)
+			remove_all_numbered_files(dir);
+	} else if (last < first)
 		log_warning(LOG_PROTOCOL, _("invalid article range: %d - %d\n"),
 			    first, last);
 	else {
@@ -1077,9 +1109,11 @@ static gint news_get_num_list(Folder *folder, FolderItem *item, GSList **msgnum_
 						       GINT_TO_POINTER(i));
 			nummsgs++;
 		}
-		debug_print("removing old messages from %d to %d in %s\n",
-			    first, last, dir);
-		remove_numbered_files(dir, 1, first - 1);
+		if (dir != NULL) {
+			debug_print("removing old messages from %d to %d in %s\n",
+				    first, last, dir);
+			remove_numbered_files(dir, 1, first - 1);
+		}
 	}
 	g_free(dir);
 	news_folder_unlock(NEWS_FOLDER(item->folder));
